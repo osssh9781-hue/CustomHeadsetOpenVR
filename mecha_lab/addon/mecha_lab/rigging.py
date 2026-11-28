@@ -806,7 +806,13 @@ def _limb_ik(context, ob, lower, end, chain=2):
 
 def bind(context, mesh, arm):
     """Weights for ``mesh`` from ``arm``'s deform bones (Blender's automatic weights; nearest bones where they
-    fail).  Returns 'auto' / 'nearest'."""
+    fail).  Returns 'auto' / 'auto+nearest' / 'nearest'.
+
+    0.24.366 (user: "리깅 관련된 부분에서 확실하게 개선"): when the automatic weights leave some points without a
+    bone, only those points get the nearest bones (it used to throw the whole mesh's automatic weights away for the
+    nearest ones as soon as 2 % were missing - a body bound well everywhere but at a horn came out stiff); the nearest
+    bones are looked for on the point's own piece of the mesh (a separate armour plate, a leg modelled apart, does not
+    take a bone it is merely near); the weights written a bone at a time."""
     for m in [m for m in mesh.modifiers if m.type == 'ARMATURE']:
         mesh.modifiers.remove(m)
     deform = [b.name for b in arm.data.bones if b.use_deform]
@@ -829,14 +835,19 @@ def bind(context, mesh, arm):
     except RuntimeError:
         how = 'nearest'
     mesh.matrix_world = mw
-    if how == 'auto' and _unweighted(mesh, deform) > 0.02:
-        how = 'nearest'
-    if how == 'nearest':
+    miss = None
+    if how == 'auto':
+        miss = unweighted_mask(mesh, deform)
+        if miss.all():                               # (the automatic weights found nothing at all)
+            how = 'nearest'
+        elif miss.any():
+            how = 'auto+nearest'
+    if how != 'auto':
         if mesh.parent is not arm:
             mesh.parent = arm
             mesh.matrix_parent_inverse = arm.matrix_world.inverted()
             mesh.matrix_world = mw
-        nearest_weights(context, mesh, arm)
+        nearest_weights(context, mesh, arm, only=miss if how == 'auto+nearest' else None)
         if not any(m.type == 'ARMATURE' for m in mesh.modifiers):
             m = mesh.modifiers.new('Armature', 'ARMATURE')
             m.object = arm
@@ -854,16 +865,63 @@ def bind(context, mesh, arm):
     return how
 
 
-def _unweighted(mesh, names):
+def _how_text(how):
+    return {'auto': 'automatic', 'auto+nearest': 'automatic, the gaps from the nearest bones'}.get(how, 'nearest-bone')
+
+
+def unweighted_mask(mesh, names):
+    """0.24.366 the points with no weight (> 1e-4) on any of the bones ``names``."""
     idx = {vg.index for vg in mesh.vertex_groups if vg.name in names}
-    if not idx or not len(mesh.data.vertices):
-        return 1.0
-    miss = sum(1 for v in mesh.data.vertices if not any(g.group in idx and g.weight > 1e-4 for g in v.groups))
-    return miss / len(mesh.data.vertices)
+    n = len(mesh.data.vertices)
+    if not idx or not n:
+        return np.ones(n, bool)
+    return np.fromiter((not any(g.group in idx and g.weight > 1e-4 for g in v.groups) for v in mesh.data.vertices),
+                       bool, n)
 
 
-def nearest_weights(context, mesh, arm, falloff=4.0):
-    """Every point weighted to its two nearest deform bones (by distance to the bone segment)."""
+def _unweighted(mesh, names):
+    m = unweighted_mask(mesh, names)
+    return float(m.mean()) if len(m) else 1.0
+
+
+def mesh_islands(me):
+    """0.24.366 each point's connected piece of the mesh (labels; union-find with pointer jumping in numpy)."""
+    n = len(me.vertices)
+    lab = np.arange(n)
+    if not len(me.edges):
+        return lab
+    ev = np.empty(len(me.edges) * 2, np.int64)
+    me.edges.foreach_get('vertices', ev)
+    a, b = ev[0::2], ev[1::2]
+    for _i in range(200):
+        m = np.minimum(lab[a], lab[b])
+        new = lab.copy()
+        np.minimum.at(new, a, m)
+        np.minimum.at(new, b, m)
+        new = new[new]
+        new = new[new]
+        if np.array_equal(new, lab):
+            break
+        lab = new
+    return lab
+
+
+def _add_grouped(vg, idx, w, q=1e-4):
+    """``vg.add`` a few calls per bone: the points with the same weight (to ``q``) at once."""
+    if not len(idx):
+        return
+    wq = np.round(np.asarray(w, float) / q).astype(np.int64)
+    order = np.argsort(wq, kind='stable')
+    wq, idx = wq[order], np.asarray(idx)[order]
+    cut = np.flatnonzero(np.diff(wq)) + 1
+    for s, e in zip(np.concatenate([[0], cut]), np.concatenate([cut, [len(wq)]])):
+        vg.add(idx[s:e].tolist(), float(wq[s] * q), 'REPLACE')
+
+
+def nearest_weights(context, mesh, arm, falloff=4.0, only=None):
+    """Every point (``only``: the points of that mask) weighted to its two nearest deform bones (by distance to the
+    bone segment).  0.24.366 a point only looks at the bones near its own piece of the mesh, and the weights are
+    written a bone at a time (the same weights to a ten-thousandth)."""
     bones = [b for b in arm.data.bones if b.use_deform]
     if not bones:
         return
@@ -880,19 +938,42 @@ def nearest_weights(context, mesh, arm, falloff=4.0):
         d = T[j] - H[j]
         t = np.clip(((P - H[j]) @ d) / max(d @ d, 1e-12), 0.0, 1.0)
         D[:, j] = np.linalg.norm(P - (H[j] + t[:, None] * d), axis=1)
-    order = np.argsort(D, axis=1)[:, :2]
-    groups = {}
-    for b in bones:
-        groups[b.name] = mesh.vertex_groups.get(b.name) or mesh.vertex_groups.new(name=b.name)
-    for i in range(len(P)):
-        a, b = order[i]
-        da, db = D[i, a], D[i, b] if len(bones) > 1 else 1e9
-        wa = 1.0 / max(da, 1e-6) ** falloff
-        wb = 1.0 / max(db, 1e-6) ** falloff if len(bones) > 1 else 0.0
-        s = wa + wb
-        groups[bones[a].name].add([i], wa / s, 'REPLACE')
-        if wb / s > 0.02:
-            groups[bones[b].name].add([i], wb / s, 'REPLACE')
+    # (each piece of the mesh: the bones within a quarter of its size of the nearest one to it)
+    lab = mesh_islands(me)
+    uniq, inv = np.unique(lab, return_inverse=True)
+    if len(uniq) > 1:
+        big = 1e12
+        for k in range(len(uniq)):
+            sel = inv == k
+            dk = D[sel].min(axis=0)
+            ext = float(np.linalg.norm(np.ptp(P[sel], axis=0)))
+            far = dk > dk.min() + 0.25 * max(ext, 1e-9)
+            if far.any() and not far.all():
+                Dk = D[sel]
+                Dk[:, far] = big
+                D[sel] = Dk
+    pts = np.flatnonzero(only) if only is not None else np.arange(len(P))
+    if not len(pts):
+        return
+    Dp = D[pts]
+    order = np.argsort(Dp, axis=1)[:, :2]
+    rows = np.arange(len(pts))
+    da = Dp[rows, order[:, 0]]
+    wa = 1.0 / np.maximum(da, 1e-6) ** falloff
+    if len(bones) > 1:
+        db = Dp[rows, order[:, 1]]
+        wb = np.where(db < 1e11, 1.0 / np.maximum(db, 1e-6) ** falloff, 0.0)
+    else:
+        wb = np.zeros(len(pts))
+    s = wa + wb
+    fa, fb = wa / s, wb / s
+    groups = {b.name: mesh.vertex_groups.get(b.name) or mesh.vertex_groups.new(name=b.name) for b in bones}
+    for j, b in enumerate(bones):
+        sa = order[:, 0] == j
+        _add_grouped(groups[b.name], pts[sa], fa[sa])
+        if len(bones) > 1:
+            sb = (order[:, 1] == j) & (fb > 0.02)
+            _add_grouped(groups[b.name], pts[sb], fb[sb])
 
 
 # --- mecha -----------------------------------------------------------------------------------------------------------
@@ -1463,6 +1544,19 @@ def _users(arm):
     return out
 
 
+_BONE_SNAP = {}
+
+
+def bone_snapshot(arm):
+    """0.24.366 the bones as they are (rest heads / tails / rolls, which deform): to tell after Edit Mode whether any
+    moved (Edit Mode the bones still read as before it)."""
+    out = {}
+    for b in arm.data.bones:
+        out[b.name] = (tuple(round(x, 6) for x in b.head_local), tuple(round(x, 6) for x in b.tail_local),
+                       tuple(round(x, 5) for x in b.z_axis), bool(b.use_deform))
+    return out
+
+
 @bpy.app.handlers.persistent
 def _edit_watch(scene, *_a):
     """0.24.242 (user: "에딧 본에서 뼈 편집해도 오브젝트 모드 들어오면 약간 이상해"): while a rig is in Edit Mode its
@@ -1479,6 +1573,7 @@ def _edit_watch(scene, *_a):
     for arm in rigs:
         if arm.mode == 'EDIT' and arm.name not in _EDITING:
             _EDITING[arm.name] = [(o.name, m.name, m.show_viewport) for o, m in _users(arm)]
+            _BONE_SNAP[arm.name] = bone_snapshot(arm)        # 0.24.366 (nothing moved: no new weights after)
             bpy.app.timers.register(lambda n=arm.name: _hide_bend(n), first_interval=0.01)
         elif arm.mode != 'EDIT' and arm.name in _EDITING:
             kept = _EDITING.pop(arm.name)
@@ -1513,6 +1608,9 @@ def after_edit(context, arm, kept=()):
     if kind in {'BODY', 'QUAD', 'AUTO'}:
         sync_ik(context, arm)
     meshes = {mesh for mesh, _m, _w in kept}
+    snap = _BONE_SNAP.pop(arm.name, None)
+    if snap is not None and snap == bone_snapshot(arm):  # 0.24.366 no bone moved: the weights stay (4 s per mesh)
+        return f'{arm.name}: no bone moved - the weights kept'
     n = 0
     for name in meshes:
         o = bpy.data.objects.get(name)
@@ -1648,7 +1746,7 @@ class MCH_OT_rig_make(bpy.types.Operator):
                 arm = build_body(context, act, st.kind == 'QUAD', st.ik, st.fingers, st.face, st.legs)
                 how = bind(context, act, arm) if st.bind else ''
                 msg = (f'{arm.name}: {len(arm.data.bones)} bones' + (' with IK' if st.ik else '')
-                       + (f', {act.name} bound ({"automatic" if how == "auto" else "nearest-bone"} weights)' if how else ''))
+                       + (f', {act.name} bound ({_how_text(how)} weights)' if how else ''))
                 _show(context, arm)
             elif st.kind == 'AUTO':                    # 0.24.246 any creature
                 if act.type != 'MESH':
@@ -1657,7 +1755,7 @@ class MCH_OT_rig_make(bpy.types.Operator):
                 arm, info = auto_creature.build(context, act)
                 how = bind(context, act, arm) if st.bind else ''
                 msg = (f'{arm.name}: {info["legs"]} legs, {info["chains"]} tails / arms / tentacles, {info["bones"]} bones'
-                       + (f', {act.name} bound ({"automatic" if how == "auto" else "nearest-bone"} weights)' if how else ''))
+                       + (f', {act.name} bound ({_how_text(how)} weights)' if how else ''))
                 _show(context, arm)
             elif st.kind == 'GUIDE':                   # 0.24.258 the user's own guide lines
                 from . import rig_guides as rgd
@@ -1671,7 +1769,7 @@ class MCH_OT_rig_make(bpy.types.Operator):
                 how = bind(context, body, arm) if st.bind else ''
                 msg = (f'{arm.name}: {info["legs"]} legs, {info["chains"]} swaying chains, {info["eyes"]} eyes, '
                        f'{info["lips"]} lip bones, {info["fingers"]} fingers, {info["bones"]} bones'
-                       + (f', {body.name} bound ({"automatic" if how == "auto" else "nearest-bone"} weights)' if how else ''))
+                       + (f', {body.name} bound ({_how_text(how)} weights)' if how else ''))
                 _show(context, arm)
             elif st.kind == 'MGUIDE':                  # 0.24.338 the user's own guide lines over mecha parts
                 from . import mecha_guides as mg
@@ -1777,7 +1875,7 @@ class MCH_OT_rig_bind(bpy.types.Operator):
             self.report({'WARNING'}, 'Select the mesh to bind (with the rig)')
             return {'CANCELLED'}
         how = bind(context, mesh, arm)
-        self.report({'INFO'}, f'{mesh.name} bound to {arm.name} ({"automatic" if how == "auto" else "nearest-bone"} weights)')
+        self.report({'INFO'}, f'{mesh.name} bound to {arm.name} ({_how_text(how)} weights)')
         return {'FINISHED'}
 
 
