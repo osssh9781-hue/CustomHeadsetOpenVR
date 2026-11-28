@@ -252,10 +252,10 @@ def build_mesh(P2, pg, size):
 
 def target_bvh(context, target, frame_inv):
     """The part's surface (as shown) in the panel's space (``frame_inv``: the part's space -> the panel's)."""
-    dg = context.evaluated_depsgraph_get()
     key = (target.name, len(target.data.vertices), tuple(round(x, 5) for r in frame_inv for x in r))
     if _BVH.get('key') == key:
         return _BVH['bvh']
+    dg = context.evaluated_depsgraph_get()            # 0.24.366 (after the cache check: no scene update for a hit)
     # 0.24.207 the part WITHOUT the pockets the recessed panels cut into it (a panel must lie on the surface that was
     # there, not on its own pocket's floor)
     cuts = [m for m in target.modifiers if m.name.startswith(CUT_MOD) and m.show_viewport]
@@ -436,16 +436,14 @@ def build(ob, context=None):
         top[i] = loc + nrm * (z[i] + lift - deep)
         bot[i] = loc - nrm * (size * 0.004 + deep)
     V = np.concatenate([top, bot])
-    Fc = [tuple(t) for t in T] + [tuple(n + t[::-1]) for t in T]
-    from collections import Counter
-    cnt = Counter()
-    for a, b_, c_ in T:
-        for e in ((a, b_), (b_, c_), (c_, a)):
-            cnt[(min(e), max(e))] += 1
-    for a, b_, c_ in T:
-        for x, y in ((a, b_), (b_, c_), (c_, a)):
-            if cnt[(min(x, y), max(x, y))] == 1:
-                Fc.append((y, x, n + x, n + y))
+    Tn = np.asarray(T, np.int64).reshape(-1, 3)
+    Fc = [tuple(t) for t in Tn.tolist()] + [tuple(t) for t in (n + Tn[:, ::-1]).tolist()]
+    # (the open border's edges: a side wall each - 0.24.366 counted in numpy, the same edges in the same order)
+    E = np.stack([Tn, np.roll(Tn, -1, axis=1)], axis=2).reshape(-1, 2)     # (a, b), (b, c), (c, a) per triangle
+    key = np.minimum(E[:, 0], E[:, 1]) * (2 * n + 1) + np.maximum(E[:, 0], E[:, 1])
+    _u, inv, cts = np.unique(key, return_inverse=True, return_counts=True)
+    for x, y in E[cts[inv] == 1].tolist():
+        Fc.append((y, x, n + x, n + y))
     me = ob.data
     me.clear_geometry()
     me.from_pydata(V.tolist(), [], Fc)
@@ -454,10 +452,16 @@ def build(ob, context=None):
     zc = np.concatenate([z, np.full(n, -1.0)])
     flo = float(pg.floor_height) * size
     mats = np.zeros(len(me.polygons), np.int32)
-    for f in me.polygons:
-        zz = zc[list(f.vertices)]
-        if f.index < len(T) and zz.max() < flo * (0.5 if pg.pattern != 'TILES' else 0.6):
-            mats[f.index] = 1
+    tot = np.empty(len(me.polygons), np.int64)
+    me.polygons.foreach_get('loop_total', tot)
+    cv = np.empty(len(me.loops), np.int64)
+    me.loops.foreach_get('vertex_index', cv)
+    if len(tot):                                     # 0.24.366 (each face's highest point, in numpy)
+        st_ = np.concatenate([[0], np.cumsum(tot)[:-1]])
+        zmax = np.maximum.reduceat(zc[cv], st_)
+        low = zmax < flo * (0.5 if pg.pattern != 'TILES' else 0.6)
+        low[len(T):] = False
+        mats[low] = 1
     me.polygons.foreach_set('material_index', mats)
     bm = bmesh.new()
     bm.from_mesh(me)
