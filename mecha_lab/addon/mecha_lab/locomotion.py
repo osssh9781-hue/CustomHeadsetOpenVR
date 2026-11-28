@@ -519,6 +519,8 @@ def draw(layout, context):
     r.operator('mch.loco_make', text='Make Animation', icon='PLAY')
     r = box.row(align=True)
     r.operator('mch.loco_export', text='Export to Unreal (FBX)', icon='EXPORT')
+    if arm.get('mch_rig') == 'BODY':                 # 0.24.366 motion capture on this rig
+        box.operator('mch.loco_mocap', text='Apply Motion (BVH)...', icon='IMPORT')
     r.prop(st, 'folder', text='')
 
 

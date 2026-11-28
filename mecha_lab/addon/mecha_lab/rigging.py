@@ -2447,6 +2447,8 @@ def draw(layout, context):
     box = layout.box()
     box.label(text='RIG', icon='ARMATURE_DATA')
     box.row(align=True).prop(st, 'kind', expand=True)
+    if ob is not None and ob.type == 'MESH':         # 0.24.366 a rig made elsewhere (an AI auto-rigger)
+        box.operator('mch.rig_import_weights', text='Import Rig + Weights (FBX / GLB)...', icon='IMPORT')
     col = box.column(align=True)
     if st.kind in {'BODY', 'QUAD'}:
         r = col.row(align=True)
