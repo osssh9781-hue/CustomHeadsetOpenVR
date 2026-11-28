@@ -849,7 +849,9 @@ def _seam_tees(bm, tol):
         kd.insert(v.co, i)
     kd.balance()
     done = 0
-    for e in opn:
+    weld = {}                                           # 0.24.366 (user: "프레스컷 더 빠르게") the welds done together at
+    used = set()                                        #  the end: a weld op walks the whole mesh (60 ms each on 150k
+    for e in opn:                                       #  faces, 4 s for a press's 67 T-junctions)
         if not e.is_valid or len(e.link_faces) != 1:
             continue
         a, b = e.verts[0].co.copy(), e.verts[1].co.copy()
@@ -860,7 +862,7 @@ def _seam_tees(bm, tol):
         mid = (a + b) * 0.5                             #  voxel-quad case missed was a 2.9e-4 edge under a 3.6e-4 tol)
         for co, i, _dist in kd.find_range(mid, L * 0.5 + tol):
             v = pts[i]
-            if not v.is_valid or v in e.verts:
+            if not v.is_valid or v in e.verts or v in used:
                 continue
             t = (v.co - a).dot(d) / (L * L)
             if t <= 0.0 or t >= 1.0:
@@ -871,9 +873,16 @@ def _seam_tees(bm, tol):
                 _ne, nv = bmesh.utils.edge_split(e, e.verts[0], t)
             except (ValueError, RuntimeError):
                 continue
-            bmesh.ops.remove_doubles(bm, verts=[nv, v], dist=tol * 2)
+            # (the one remove_doubles kept: the smaller x + y + z)
+            if sum(v.co) < sum(nv.co):
+                weld[nv] = v
+            else:
+                weld[v] = nv
+            used.add(v)
             done += 1
             break
+    if weld:
+        bmesh.ops.weld_verts(bm, targetmap=weld)
     return done
 
 

@@ -826,6 +826,23 @@ class Press:
                 d = hit[3] if hit[0] is not None else 0.0
                 under[i] = d
             return d
+        # 0.24.366 (user: "프레스컷 더 빠르게") a triangle of three points the part had (the same place, to the bit) is
+        # a face of the part as it was: not looked up (a 500k-face part: 150k lookups, 4 s a tick, down to the few
+        # hundred the press made)
+        if len(idx):
+            seen = getattr(self, '_seen', None)
+            if seen is None:                         # (the part as it was does not change while pressing: once)
+                ob_ = self.backup
+                oc = np.empty(len(ob_.vertices) * 3)
+                ob_.vertices.foreach_get('co', oc)
+                oc = oc.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+                seen = self._seen = {r.tobytes() for r in oc}
+            used = np.unique(tv[idx])
+            old_pt = np.zeros(len(co), bool)
+            old_pt[used] = [co[i].tobytes() in seen for i in used.tolist()]
+            idx = idx[~old_pt[tv[idx]].all(axis=1)]
+            for i in np.flatnonzero(old_pt).tolist():
+                under[i] = 0.0
         pos, col = [], []
         for t in idx:
             hit = bvh.find_nearest(Vector(cen[t]))
