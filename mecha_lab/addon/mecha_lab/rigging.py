@@ -2068,6 +2068,36 @@ class MCH_OT_rig_jiggle_bake(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class MCH_OT_rig_rigify(bpy.types.Operator):
+    """Make a Rigify rig from this Human rig (Rigify's IK/FK switches, foot roll, stretch, tweak controls): its metarig
+    placed on these joints, generated, the body bound to it. This rig stays (Auto Animation / Unreal export use it)"""
+    bl_idname = 'mch.rig_rigify'
+    bl_label = 'Make Rigify Rig'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        arm = rig_of(context.active_object)
+        return arm is not None and arm.get(RIG_KEY) == 'BODY'
+
+    def execute(self, context):
+        from . import rigify_bridge
+        arm = rig_of(context.active_object)
+        mesh = bpy.data.objects.get(arm.get(BODY_KEY, '') or '')
+        try:
+            rig = rigify_bridge.make(context, arm, mesh if mesh is not None and mesh.type == 'MESH' else None,
+                                     bind=settings(context).bind)
+        except RuntimeError as ex:
+            self.report({'WARNING'}, str(ex))
+            return {'CANCELLED'}
+        if rig is None:
+            self.report({'WARNING'}, 'Rigify made no rig (see the console)')
+            return {'CANCELLED'}
+        self.report({'INFO'}, f'Rigify rig {rig.name}: {len(rig.data.bones)} bones'
+                    + (f', {mesh.name} bound to it' if mesh is not None and settings(context).bind else ''))
+        return {'FINISHED'}
+
+
 class MCH_OT_rig_mirror(bpy.types.Operator):
     """Copy the bones of one side to the other, mirrored (after you placed them on one side)"""
     bl_idname = 'mch.rig_mirror'
@@ -2478,6 +2508,8 @@ def draw(layout, context):
             r.operator('mch.rig_mirror', text='Mirror L -> R').side = 'L'
             r.operator('mch.rig_mirror', text='Mirror R -> L').side = 'R'
             box.label(text='Place the bones (Edit Bones: one side moves both), Mirror, then Bind', icon='INFO')
+            if arm.get(RIG_KEY) == 'BODY':                # 0.24.366 Rigify's controls on these joints
+                box.operator('mch.rig_rigify', text='Make Rigify Rig', icon='OUTLINER_OB_ARMATURE')
         r = box.row(align=True)
         if arm.get(RIG_KEY) == 'MECHA':
             r.operator('mch.rig_link', text='Link to Active')
@@ -2512,7 +2544,7 @@ def draw(layout, context):
             r.operator('mch.rig_limit', text='Hatch').kind = 'HATCH'
 
 
-CLASSES = (MCH_PG_Rig, MCH_OT_rig_make, MCH_OT_rig_name_by_place, MCH_OT_rig_bind, MCH_OT_rig_edit, MCH_OT_rig_link, MCH_OT_rig_jiggle, MCH_OT_rig_jiggle_bake,
+CLASSES = (MCH_PG_Rig, MCH_OT_rig_make, MCH_OT_rig_name_by_place, MCH_OT_rig_bind, MCH_OT_rig_edit, MCH_OT_rig_link, MCH_OT_rig_jiggle, MCH_OT_rig_jiggle_bake, MCH_OT_rig_rigify,
            MCH_OT_rig_mirror, MCH_OT_rig_limit, MCH_OT_rig_piston, MCH_OT_rig_click, MCH_OT_rig_delete, MCH_OT_rig_ik)
 
 
