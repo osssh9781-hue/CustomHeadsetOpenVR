@@ -56,6 +56,15 @@ class MCH_PG_Rig(bpy.types.PropertyGroup):
     kind: EnumProperty(name='Rig', items=KINDS, default='BODY')
     ik: BoolProperty(name='IK', default=True, description='Hand / foot targets and elbow / knee poles on the limbs')
     bind: BoolProperty(name='Bind', default=True, description='Bind the mesh to the rig (weights) right away')
+    # 0.24.366 (user: "리깅 확실하게 개선") how the weights are made
+    weights: EnumProperty(name='Weights', default='AUTO', items=[
+        ('AUTO', 'Automatic', "Blender's automatic weights (bone heat), the points it misses from the nearest bones"),
+        ('VOXEL', 'Voxel Heat', 'Surface Heat Diffuse: the mesh voxelised and the bones\' heat spread through it - for '
+                                'meshes made of separate pieces, open or broken meshes, kitbashed parts (where the '
+                                'automatic weights fail)')],
+        description='How the mesh is weighted to the bones')
+    voxel_res: IntProperty(name='Voxel Resolution', default=128, min=32, max=1024,
+                           description='Voxel Heat: the grid across the mesh (higher: finer parts, slower)')
     bones: IntProperty(name='Bones', default=8, min=2, max=64, description='Bones in a chain')
     jiggle: BoolProperty(name='Jiggle', default=False, description='The chain lags and swings after the movement '
                          'during playback')
@@ -805,6 +814,25 @@ def _limb_ik(context, ob, lower, end, chain=2):
 # --- binding -------------------------------------------------------------------------------------------------------
 
 def bind(context, mesh, arm):
+    """(0.24.366 Weights: Voxel Heat when picked and built for this system, else ``bind_auto``.)"""
+    st = getattr(context.scene, 'mch_rig', None)
+    if st is not None and getattr(st, 'weights', 'AUTO') == 'VOXEL':
+        from . import voxel_heat
+        if voxel_heat.available():
+            try:
+                keep_active = context.view_layer.objects.active
+                voxel_heat.bind(context, mesh, arm, resolution=st.voxel_res)
+                context.view_layer.objects.active = keep_active
+                if arm.get('mch_face_w'):
+                    from . import rig_guides
+                    rig_guides.apply_face_weights(mesh, arm)
+                return 'voxel'
+            except RuntimeError as ex:
+                print('Mecha: Voxel Heat:', ex)
+    return bind_auto(context, mesh, arm)
+
+
+def bind_auto(context, mesh, arm):
     """Weights for ``mesh`` from ``arm``'s deform bones (Blender's automatic weights; nearest bones where they
     fail).  Returns 'auto' / 'auto+nearest' / 'nearest'.
 
@@ -866,7 +894,8 @@ def bind(context, mesh, arm):
 
 
 def _how_text(how):
-    return {'auto': 'automatic', 'auto+nearest': 'automatic, the gaps from the nearest bones'}.get(how, 'nearest-bone')
+    return {'auto': 'automatic', 'auto+nearest': 'automatic, the gaps from the nearest bones',
+            'voxel': 'Voxel Heat'}.get(how, 'nearest-bone')
 
 
 def unweighted_mask(mesh, names):
@@ -2440,6 +2469,10 @@ def draw(layout, context):
         r.operator('mch.rig_edit', text='Edit Bones').mode = 'EDIT'
         r.operator('mch.rig_edit', text='Pose').mode = 'POSE'
         r.operator('mch.rig_bind', text='Bind')
+        r = box.row(align=True)                      # 0.24.366 Automatic / Voxel Heat
+        r.prop(st, 'weights', expand=True)
+        if st.weights == 'VOXEL':
+            box.prop(st, 'voxel_res')
         if arm.get(RIG_KEY) in {'BODY', 'QUAD', 'AUTO'}:
             r = box.row(align=True)
             r.operator('mch.rig_mirror', text='Mirror L -> R').side = 'L'
