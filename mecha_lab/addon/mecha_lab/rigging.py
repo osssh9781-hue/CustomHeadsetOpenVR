@@ -89,6 +89,17 @@ class MCH_PG_Rig(bpy.types.PropertyGroup):
     hi: FloatProperty(name='Turn To', default=45.0, min=-360.0, max=360.0, description='The largest turn (degrees)')
     hatch: FloatProperty(name='Open Angle', default=110.0, min=1.0, max=360.0,
                          description='How far a hatch opens (degrees) - it turns from 0 to this only')
+    # 0.24.366 (user: "지금은 그리면 내부로 선이 막 들어가서 지지직 그어진 게 나오는데 표면에 그리게", "내가 뼈를 하나하나
+    #띄워서 그리는 옵션") where the line is drawn, and one stroke = one bone
+    guide_place: EnumProperty(name='Draw', default='SURFACE', items=[
+        ('SURFACE', 'On the Surface', 'The line lies on the skin as you draw it (smooth, no zigzag); the bones go into '
+                                      'the middle of the body under it when the rig is made'),
+        ('MIDDLE', 'Through the Body', 'The line is drawn through the middle of the body under the mouse (as before)')],
+        description='Where a guide line is drawn')
+    guide_each: BoolProperty(name='One Stroke = One Bone', default=False,
+                             description='Each stroke you draw is exactly one bone (start to end). Start a stroke where '
+                                         'the last one ended to chain them (a leg: thigh, then shin, then foot); a leg '
+                                         'or IK chain gets its joints exactly where your strokes meet')
     guide_kind: EnumProperty(name='Line Kind', default='AUTO', items=[
         ('AUTO', 'Auto', 'The first line the body; a line ending on the ground a leg; the others plain bones'),
         ('BODY', 'Body', 'The body / spine / neck / head: the bones everything hangs on'),
@@ -1653,7 +1664,7 @@ class MCH_OT_rig_make(bpy.types.Operator):
                 body = rgd._target_mesh(context)
                 if body is None:
                     raise RuntimeError('Select the creature mesh (with its guide lines)')
-                arm, info = rgd.build(context, body, rgd.strokes(body), rgd.line_kinds(body))
+                arm, info = rgd.build(context, body, rgd.strokes(body, inner=True), rgd.line_kinds(body), rgd.line_each(body))
                 g = rgd.guides_of(body)
                 if g is not None:
                     g.hide_set(True)

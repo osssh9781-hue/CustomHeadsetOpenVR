@@ -46,18 +46,93 @@ def _guide_object(context, mesh):
     return ob
 
 
-def strokes(mesh):
-    """The guide lines (world points), in the order drawn."""
+def strokes(mesh, inner=False):
+    """The guide lines (world points), in the order drawn.  ``inner`` (making the rig): a line drawn on the surface
+    (0.24.366) taken into the middle of the body under it; a one-stroke-one-bone line marked (see ``line_each``)."""
     ob = guides_of(mesh)
     if ob is None:
         return []
     M = ob.matrix_world
+    places = line_places(mesh)
+    kinds = line_kinds(mesh)
+    inners = _meta(mesh, 'mch_guide_inner', None)
     out = []
-    for sp in ob.data.splines:
+    for i, sp in enumerate(ob.data.splines):
         P = np.array([tuple(M @ Vector(p.co[:3])) for p in sp.points])
         if len(P) >= 2 and np.linalg.norm(np.diff(P, axis=0), axis=1).sum() > 0:
+            if inner and places[i] == 'SURFACE' and kinds[i] not in SURFACE:
+                Q = inners[i]
+                if Q is not None and len(Q) == len(P):
+                    P = np.array([tuple(M @ Vector(q)) for q in Q])
+                else:
+                    P = to_middle(mesh, P)
             out.append(P)
     return out
+
+
+def _meta(mesh, key, n_default):
+    ob = guides_of(mesh)
+    if ob is None:
+        return []
+    try:
+        vals = json.loads(ob.get(key, '[]'))
+    except (TypeError, ValueError):
+        vals = []
+    n = len(ob.data.splines)
+    return (vals + [n_default] * n)[:n]
+
+
+def set_inner(ob, mesh, i, inner, inners=None):
+    """Line ``i``'s middle-of-the-body points (world), kept in the guide object's space."""
+    if inners is None:
+        inners = _meta(mesh, 'mch_guide_inner', None)
+    while len(inners) <= i:
+        inners.append(None)
+    if inner is not None:
+        Mi = ob.matrix_world.inverted()
+        inners[i] = [[round(c, 6) for c in (Mi @ Vector(tuple(q)))] for q in np.asarray(inner, float)]
+    else:
+        inners[i] = None
+    ob['mch_guide_inner'] = json.dumps(inners)
+
+
+def line_places(mesh):
+    """0.24.366 where each line was drawn: 'SURFACE' (on the skin) or 'MIDDLE' (through the body - all lines
+    before 0.24.366)."""
+    return _meta(mesh, 'mch_guide_places', 'MIDDLE')
+
+
+def line_each(mesh):
+    """0.24.366 each line's One Stroke = One Bone."""
+    return [bool(x) for x in _meta(mesh, 'mch_guide_each', 0)]
+
+
+def to_middle(mesh, P):
+    """0.24.366 a line drawn on the skin -> the middle of the body under it: from each point straight in (against
+    the surface normal) to where the body is left again (walls inside a joined mesh counted), half way; the depths
+    evened along the line (a median of 5, then an average of 3) so the bones do not zigzag."""
+    M = mesh.matrix_world
+    Mi = M.inverted()
+    size = max(mesh.dimensions) or 1.0
+    out, depth = [], []
+    for q in np.asarray(P, float):
+        p = Vector(tuple(q))
+        ok, loc, n, _i = mesh.closest_point_on_mesh(Mi @ p)
+        if not ok:
+            out.append((p, Vector((0, 0, 0))))
+            depth.append(0.0)
+            continue
+        nw = (Mi.to_3x3().transposed() @ n).normalized()
+        start = M @ loc
+        inward = -nw
+        t = _exit(mesh, Mi, M, start + inward * 1e-4 * size, inward)
+        out.append((start, inward))
+        depth.append(0.5 * t if t is not None else 0.0)
+    d = np.array(depth)
+    if len(d) >= 5:
+        med = np.array([np.median(d[max(0, i - 2):i + 3]) for i in range(len(d))])
+        d = np.array([np.mean(med[max(0, i - 1):i + 2]) for i in range(len(d))])
+    return np.array([tuple(s + u * float(t)) for (s, u), t in zip(out, d)])
 
 
 KINDS = [('AUTO', 'Auto', 'The first line the body; a line ending on the ground a leg; the others plain bones'),
@@ -91,9 +166,15 @@ def _set_kinds(ob, ks):
     ob['mch_guide_kinds'] = json.dumps(list(ks))
 
 
-def add_stroke(context, mesh, P, kind='AUTO'):
+def add_stroke(context, mesh, P, kind='AUTO', place='MIDDLE', each=False, inner=None):
+    """A guide line (world points ``P``).  0.24.366 ``place`` where it was drawn, ``each`` One Stroke = One Bone,
+    ``inner`` (a line on the skin) the middle of the body under each point - where its bones go."""
+    places, eachs, inners = line_places(mesh), line_each(mesh), _meta(mesh, 'mch_guide_inner', None)
     ob = _guide_object(context, mesh)
     _set_kinds(ob, line_kinds(mesh) + [kind])
+    ob['mch_guide_places'] = json.dumps(places + [place])
+    ob['mch_guide_each'] = json.dumps([int(x) for x in eachs] + [int(bool(each))])
+    set_inner(ob, mesh, len(places), inner, inners)
     Mi = ob.matrix_world.inverted()
     sp = ob.data.splines.new('POLY')
     sp.points.add(len(P) - 1)
@@ -295,14 +376,51 @@ def apply_face_weights(mesh, arm):
     return touched
 
 
-def build(context, body, lines, kinds=None):
-    """The armature from the guide ``lines`` (world (n, 3) arrays, the first the body).  Returns (arm, info)."""
+def chain_strokes(lines, kinds, each, size):
+    """0.24.366 One Stroke = One Bone: each such stroke is one bone (its start and end only); a stroke of the same
+    kind starting where another one ended (or ending where one started) is chained onto it - the joints exactly where
+    the strokes meet.  Returns (lines, kinds, fixed): ``fixed[i]`` = line i's points are its joints already."""
+    near = 0.06 * size
+    groups = []                                      # [[kind, [points]]] of the one-bone strokes
+    out = []                                         # (line, kind, fixed) in the order drawn (a group where it began)
+    for P, k, e in zip(lines, kinds, each):
+        P = np.asarray(P, float)
+        if not e:
+            out.append([P, k, False])
+            continue
+        a, b = P[0], P[-1]
+        for g in groups:
+            if g[0][1] != k:
+                continue
+            pts = g[0][0]
+            if np.linalg.norm(pts[-1] - a) < near:      # (drawn on from its end)
+                g[0][0] = np.vstack([pts, b[None]])
+                break
+            if np.linalg.norm(pts[0] - b) < near:       # (drawn up to its start)
+                g[0][0] = np.vstack([a[None], pts])
+                break
+        else:
+            item = [np.array([a, b]), k, True]
+            out.append(item)
+            groups.append([item])
+    return [o[0] for o in out], [o[1] for o in out], [o[2] for o in out]
+
+
+def build(context, body, lines, kinds=None, each=None):
+    """The armature from the guide ``lines`` (world (n, 3) arrays, the first the body).  Returns (arm, info).
+    ``each`` (0.24.366): per line, One Stroke = One Bone."""
     from . import auto_creature as ac
     from . import rigging as rg
     if not lines:
         raise RuntimeError('Draw the guide lines first (Rig > Guides: drag over the creature; the first one is the body)')
     kinds = list(kinds or []) + ['AUTO'] * len(lines)
     kinds = kinds[:len(lines)]
+    each = (list(each or []) + [False] * len(lines))[:len(lines)]
+    fixed = [False] * len(lines)
+    if any(each):
+        dims = np.ptp(np.vstack([np.asarray(P, float) for P in lines]), axis=0)
+        sz = float(max(dims.max(), max(body.dimensions) if body is not None else 0.0)) or 1.0
+        lines, kinds, fixed = chain_strokes(lines, kinds, each, sz)
     # 0.24.258 (user: "가장 베이스가 되는 몸, 뼈, IK 위치를 내가 잡으면") the user's kinds; the body lines first (the
     # first of them the root), the rest in the order drawn
     order = sorted(range(len(lines)), key=lambda i: (2 if kinds[i] in FACE else 0 if kinds[i] == 'BODY' else 1, i))
@@ -310,6 +428,7 @@ def build(context, body, lines, kinds=None):
         raise RuntimeError('The first line (or one marked Body) is the body: draw it with Auto or Body')
     lines = [lines[i] for i in order]
     kinds = [kinds[i] for i in order]
+    fixed = [fixed[i] for i in order]
     ik_ends = []
     V = rg.world_points(context, body)
     ground = float(V[:, 2].min())
@@ -341,6 +460,11 @@ def build(context, body, lines, kinds=None):
                     P = P[::-1]
                     ds = de
                 parent = ds[1]
+                if fixed[k]:                         # 0.24.366 one-bone strokes: hung on the nearest bone's end
+                    tails = [(float(np.linalg.norm(P[0] - t)), n, t) for n, _h, t, _w in made]
+                    dt = min(tails, key=lambda x: x[0])
+                    if dt[0] < 0.06 * size:
+                        parent = dt[1]
             onground = k > 0 and float(P[-1][2]) - ground < 0.05 * H
             want = kinds[k]
             if k == 0 or want == 'BODY':
@@ -349,7 +473,11 @@ def build(context, body, lines, kinds=None):
                 kind = 'LEG'
             else:
                 kind = 'CHAIN'                       # (IK / Bones / Auto off the ground)
-            J, ln = joints(P, kind, size)
+            if fixed[k]:                             # 0.24.366 the strokes' ends are the joints
+                J = np.asarray(P, float)
+                ln = float(np.linalg.norm(np.diff(J, axis=0), axis=1).sum())
+            else:
+                J, ln = joints(P, kind, size)
             if kind == 'LEG':
                 li += 1
                 base = f'leg{li}'
@@ -572,6 +700,8 @@ class MCH_OT_rig_guide_draw(bpy.types.Operator):
         self.pts = []
         self.rays = []                               # 0.24.261 (o, d, stretch) of each point through the body
         self.guide = None
+        st = context.scene.mch_rig
+        self.on_skin = getattr(st, 'guide_place', 'MIDDLE') == 'SURFACE' and st.guide_kind not in SURFACE
         self._add(context, event)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
@@ -580,8 +710,27 @@ class MCH_OT_rig_guide_draw(bpy.types.Operator):
         from . import rigging as rg
         xy = (event.mouse_region_x, event.mouse_region_y)
         ray = None
-        if context.scene.mch_rig.guide_kind in SURFACE:   # 0.24.259 eyes / lips: on the surface
+        st = context.scene.mch_rig
+        on_skin = getattr(st, 'guide_place', 'MIDDLE') == 'SURFACE' and st.guide_kind not in SURFACE
+        if st.guide_kind in SURFACE:                 # 0.24.259 eyes / lips: on the surface
             p = _surface(context, self.mesh, xy)
+        elif on_skin:
+            # 0.24.366 (user: "내부로 선이 막 들어가서 지지직") the line shown on the skin under the mouse; where its bones
+            # go - the middle of the body along the same view ray, as Through the Body finds it - kept beside it
+            p = _surface(context, self.mesh, xy)
+            if p is None:
+                return
+            from bpy_extras import view3d_utils
+            o = view3d_utils.region_2d_to_origin_3d(context.region, context.region_data, xy)
+            d = view3d_utils.region_2d_to_vector_3d(context.region, context.region_data, xy).normalized()
+            prev = self.rays[-1][4] if self.rays else None
+            sp = pick_span(body_spans(self.mesh, o, d), tuple(o), tuple(d), prev)
+            if sp is None:
+                return
+            if getattr(self, 'bvh', None) is None:
+                self.bvh = body_bvh(self.mesh)
+            t = deepest(self.bvh, o, d, sp)
+            ray = (np.array(tuple(o)), np.array(tuple(d)), sp, t, np.array(tuple(o + d * t)))
         else:
             # 0.24.261 (user: "위에서 일직선으로 그렸는데 옆에서 보면 지그재그") the stretch of the body nearest the
             # line so far, not always the first one the ray meets (a spike, an arm in front)
@@ -605,7 +754,8 @@ class MCH_OT_rig_guide_draw(bpy.types.Operator):
             self.rays.append(ray)
         if len(self.pts) >= 2:                       # (shown while drawing)
             if self.guide is None:
-                self.guide = add_stroke(context, self.mesh, self.pts, context.scene.mch_rig.guide_kind)
+                self.guide = add_stroke(context, self.mesh, self.pts, st.guide_kind,
+                                        getattr(st, 'guide_place', 'MIDDLE'), getattr(st, 'guide_each', False))
                 self.spline = self.guide.data.splines[-1]
             else:
                 Mi = self.guide.matrix_world.inverted()
@@ -621,12 +771,15 @@ class MCH_OT_rig_guide_draw(bpy.types.Operator):
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
             if self.guide is None:
                 return {'CANCELLED'}
-            if len(self.rays) == len(self.pts) and len(self.rays) >= 5:   # (the depth evened out along it)
+            if len(self.rays) == len(self.pts) and len(self.rays) >= 2:   # (the depth evened out along it)
                 P = even_depths(self.rays)
-                Mi = self.guide.matrix_world.inverted()
-                for pt, q in zip(self.spline.points, P):
-                    v = Mi @ Vector(tuple(q))
-                    pt.co = (v.x, v.y, v.z, 1.0)
+                if self.on_skin:                     # 0.24.366 the line stays on the skin; its bones' points kept
+                    set_inner(self.guide, self.mesh, len(self.guide.data.splines) - 1, P)
+                elif len(self.rays) >= 5:
+                    Mi = self.guide.matrix_world.inverted()
+                    for pt, q in zip(self.spline.points, P):
+                        v = Mi @ Vector(tuple(q))
+                        pt.co = (v.x, v.y, v.z, 1.0)
             n = len(self.guide.data.splines)
             k = line_kinds(self.mesh)[-1]
             self.report({'INFO'}, f'Guide {n} ({dict((a, b) for a, b, _c in KINDS)[k]}): {len(self.pts)} points')
@@ -674,6 +827,10 @@ def draw(layout, context, st):
     mesh = _target_mesh(context)
     n = len(guides_of(mesh).data.splines) if guides_of(mesh) is not None else 0
     col = layout.column(align=True)
+    r = col.row(align=True)                          # 0.24.366 on the skin / through the body; one stroke = one bone
+    r.prop(st, 'guide_place', expand=True)
+    col.prop(st, 'guide_each', toggle=True)
+    col.separator()
     col.label(text='Next line:')
     r = col.row(align=True)
     for k_ in ('AUTO', 'BODY', 'LEG', 'IK', 'BONES'):
