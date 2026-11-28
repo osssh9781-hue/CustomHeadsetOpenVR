@@ -2250,6 +2250,7 @@ def register():
         _register()
         from . import modal_guard
         modal_guard.install()                     # 0.24.349 a modal tool that hits an error ends cleanly
+        progress.install_busy()                   # 0.24.366 the slow buttons show a Working card
     except Exception:
         # Roll back completely so a retry (or a disable/enable) starts clean
         # instead of leaving half the add-on registered.
@@ -2451,6 +2452,7 @@ def unregister():
     try:
         from . import modal_guard
         modal_guard.uninstall()
+        progress.uninstall_busy()
     except Exception:                             # noqa: BLE001  (never stop the unregister)
         pass
     addon_safety.run_steps(_unregister_steps())

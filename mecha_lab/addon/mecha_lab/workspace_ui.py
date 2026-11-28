@@ -2607,7 +2607,7 @@ def _hdri_rescan(self, context):
 class MCH_AddonPreferences(bpy.types.AddonPreferences):
     bl_idname = ADDON_ID
 
-    space_menu: BoolProperty(name='Space = Big Mecha Tool Menu', default=True,
+    space_menu: BoolProperty(name='Space = Big Mecha Tool Menu', default=False,   # 0.24.366 off: Space = play
                              description='Only inside the MECHA LAB workspace; elsewhere Space keeps Blender behaviour')
     workspace_hotkeys: BoolProperty(name='B / C / Alt+X / S / Alt+A Hotkeys', default=True,
                                     description='B = Boolean Difference, C = Cut tool, Alt+X = Mirror, S = Split '
@@ -2646,7 +2646,7 @@ class MCH_AddonPreferences(bpy.types.AddonPreferences):
     mmb_menu: BoolProperty(name='Middle Click = Mecha Menu', default=True,
                            description='Middle mouse click (no movement) opens the Mecha Menu; a middle drag still '
                                        'orbits the view. MECHA LAB only. Switch off if orbiting feels different')
-    hold_menu: BoolProperty(name='Hold Ctrl + Alt = Mecha Menu', default=True,
+    hold_menu: BoolProperty(name='Hold Ctrl + Alt = Mecha Menu', default=False,    # 0.24.366 off (middle click)
                             description='Hold Ctrl + Alt a moment: the Mecha Menu stays open while they are held '
                                         '(clicks do not close it), MECHA LAB only')
     classic_rmb_popup: BoolProperty(name='Classic RMB Popup', default=False,
@@ -2776,7 +2776,7 @@ class MCH_AddonPreferences(bpy.types.AddonPreferences):
     handle_scale: FloatProperty(name='Viewport Handles', default=1.0, min=0.3, max=3.0, subtype='FACTOR',
                                 update=_sizes_changed,
                                 description='Size of the arrows, dials and dots of the Primitive / Station handles')
-    quick_menu: BoolProperty(name='Quick Tool Menu (no key since 0.12)', default=True,
+    quick_menu: BoolProperty(name='Quick Tool Menu (no key since 0.12)', default=False,   # 0.24.366 off
                              description='Six core tools at the mouse, only inside MECHA LAB (Object Mode)')
     select_move_key: BoolProperty(name='Select / Move Hotkey', default=True,
                                   description='Hotkey for Select / Move inside MECHA LAB (change the key below or in '

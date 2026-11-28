@@ -731,11 +731,28 @@ def _side_report(cut, counts):
     return (' | ' + ', '.join(parts)) if parts else ''
 
 
+BUSY_FACES = 150_000   # 0.24.366 parts this dense together: the Working card while the cut runs (it takes seconds)
+
+
+def _busy_run(fn, args, kwargs):
+    """``fn(context, mode, targets, ...)`` with the progress card's Working note on a dense cut."""
+    try:
+        context, mode, targets = args[0], args[1], args[2]
+        nf = sum(len(t.data.polygons) for t in targets if getattr(t, 'type', '') == 'MESH')
+    except (IndexError, TypeError, AttributeError, ReferenceError):
+        return fn(*args, **kwargs)
+    if nf < BUSY_FACES:
+        return fn(*args, **kwargs)
+    from . import progress
+    with progress.busy(context, f'{str(mode).title()}: {nf:,} faces'):
+        return fn(*args, **kwargs)
+
+
 def _with_finish_notes(fn):
     """B10: append 'width limited' notes of the bevels to the report string."""
     def wrapper(*args, **kwargs):
         cg.FINISH_NOTES.clear()
-        msg = fn(*args, **kwargs)
+        msg = _busy_run(fn, args, kwargs)
         notes = list(dict.fromkeys(cg.FINISH_NOTES))
         cg.FINISH_NOTES.clear()
         return msg + (' | ' + '; '.join(notes) if notes else '')

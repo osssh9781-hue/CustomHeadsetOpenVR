@@ -43,9 +43,83 @@ def start(context, title, gen, done=None):
     return 'RUNNING'
 
 
+class busy:
+    """0.24.366 (UI review: a 5-8 s High Poly cut / a Quad Remesh showed nothing while it ran) a job that cannot report
+    steps: the card says "Working ..." (no percent) and is drawn once before the work starts, the cursor is the wait
+    cursor; both go when it ends.  Does nothing in the background or inside a job that already shows the card."""
+
+    def __init__(self, context, title):
+        self.context, self.title, self.on = context, title, False
+
+    def __enter__(self):
+        win = getattr(self.context, 'window', None)
+        if bpy.app.background or win is None or STATE:
+            return self
+        self.on = True
+        STATE.update(title=self.title, frac=0.0, label='Working ...', busy=True, t0=time.monotonic())
+        try:
+            win.cursor_set('WAIT')
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        _redraw()
+        try:                                     # (the card on screen before the work blocks the window)
+            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
+        except (RuntimeError, AttributeError):
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        if self.on and STATE.get('busy'):           # (a stepped job started inside took the card: left to it)
+            _clear()
+            try:
+                self.context.window.cursor_set('DEFAULT')
+            except (AttributeError, TypeError, RuntimeError, ReferenceError):
+                pass
+        return False
+
+
+BUSY_OPS = {                                     # (bl_idname: the card title) the slow buttons without steps
+    'mch.quad_remesh': 'Quad Remesh', 'mch.rig_make': 'Rig',
+    'mch.rig_bind': 'Rig: Bind', 'mch.panel_cloth': 'Panel Cloth', 'mch.panel_cloth_refresh': 'Panel Cloth',
+    'mch.panel_cloth_redo': 'Panel Cloth', 'mch.hair_from_shape': 'Hair from Shape', 'mch.wrinkle_reset': 'Wrinkles',
+    'mch.mech_shader_apply': 'Mech Shader', 'mch.creature_apply': 'Creature Shader', 'mch.mesh_tool': 'Mesh Tool',
+    'mch.lowpoly_make': 'Low Poly', 'mch.final_highpoly': 'Final High Poly', 'mch.hair_cards': 'Hair Cards',
+    'mch.lasso_sketch_commit': 'Working', 'mch.vacuum_mask': 'Vacuum Pack', 'mch.export_mesh': 'Export'}
+_BUSY_WRAPPED = {}
+
+
+def install_busy():
+    """The slow buttons (``BUSY_OPS``) show the Working card while they run - their execute wrapped."""
+    for idn, title in BUSY_OPS.items():
+        mod, _, name = idn.partition('.')
+        cls = getattr(bpy.types, f'{mod.upper()}_OT_{name}', None)
+        f = cls.__dict__.get('execute') if cls is not None else None
+        if f is None or cls in _BUSY_WRAPPED:
+            continue
+
+        def make(f, title):
+            def execute(self, context):
+                with busy(context, title):
+                    return f(self, context)
+            execute.__wrapped__ = f
+            return execute
+        _BUSY_WRAPPED[cls] = f
+        cls.execute = make(f, title)
+
+
+def uninstall_busy():
+    for cls, f in list(_BUSY_WRAPPED.items()):
+        try:
+            cls.execute = f
+        except (AttributeError, TypeError):
+            pass
+    _BUSY_WRAPPED.clear()
+
+
 def _set(title, frac, label):
     if not STATE:
         STATE['t0'] = time.monotonic()
+    STATE.pop('busy', None)
     STATE.update(title=title, frac=max(0.0, min(1.0, float(frac))), label=label)
     _redraw()
 
@@ -81,7 +155,8 @@ def _draw():
         G.rounded_rect(x, y, w, h, 18 * k, (0.085, 0.087, 0.095, 0.97))
         G.text(x + 24 * k, y + h - 30 * k, G.fit(STATE.get('title', ''), 16 * k, w - 150 * k), 16 * k, G.TEXT)
         pct = int(round(STATE.get('frac', 0.0) * 100))
-        G.text(x + w - 24 * k, y + h - 30 * k, f'{pct}%', 20 * k, G.TEXT, 'RIGHT')
+        if not STATE.get('busy'):
+            G.text(x + w - 24 * k, y + h - 30 * k, f'{pct}%', 20 * k, G.TEXT, 'RIGHT')
         bx, by, bw, bh = x + 24 * k, y + 58 * k, w - 48 * k, 16 * k
         G.rounded_rect(bx, by, bw, bh, bh / 2, (0.24, 0.245, 0.27, 1.0))
         f = STATE.get('frac', 0.0)
@@ -89,7 +164,8 @@ def _draw():
             G.rounded_rect(bx, by, max(bh, bw * f), bh, bh / 2, G.ACCENT)
         secs = time.monotonic() - STATE.get('t0', time.monotonic())
         G.text(x + 24 * k, y + 30 * k, G.fit(STATE.get('label', ''), 12 * k, w - 170 * k), 12 * k, G.TEXT_DIM)
-        G.text(x + w - 24 * k, y + 30 * k, f'{secs:.0f} s   Esc: stop', 12 * k, G.TEXT_DIM, 'RIGHT')
+        if not STATE.get('busy'):
+            G.text(x + w - 24 * k, y + 30 * k, f'{secs:.0f} s   Esc: stop', 12 * k, G.TEXT_DIM, 'RIGHT')
         G.done()
     except Exception:
         pass
