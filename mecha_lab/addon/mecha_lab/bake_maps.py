@@ -86,6 +86,12 @@ class MCH_PG_BakeMaps(bpy.types.PropertyGroup):
                        'holes in the map; too big: rays catch a neighbouring wall of a thin part')
     margin: IntProperty(name='Margin', default=16, min=0, max=64, subtype='PIXEL',
                         description='Pixels the maps run on past each UV island (no seams when mip-mapped)')
+    aa: EnumProperty(name='Anti-Aliasing', default='1', items=[
+        ('1', 'AA Off', 'One ray a texel (as before 0.24.366): fastest, stair-steps on hard edges'),
+        ('2', 'AA 2x2', '4 rays a texel, averaged: smooth edges (the AO rays are shared among them; measured: about '
+                        '1.4 x the bake time)'),
+        ('3', 'AA 3x3', '9 rays a texel: smoothest, slower (a 4K map falls back to 2x2: memory)')],
+        description='Fast bake: several rays a texel averaged - no stair-steps along hard edges')
     ao_samples: IntProperty(name='AO Samples', default=64, min=4, max=2048, description='More = smoother AO, slower')
     ao_distance: FloatProperty(name='AO Distance', default=20.0, min=0.5, max=200.0, subtype='PERCENTAGE',
                                description='How far AO looks for occluders (% of the low\'s size)')
@@ -94,6 +100,13 @@ class MCH_PG_BakeMaps(bpy.types.PropertyGroup):
     green: EnumProperty(name='Green', items=[('OPENGL', 'OpenGL', 'Y+ (Blender, Unity, Substance default)'),
                                              ('DIRECTX', 'DirectX', 'Y- (Unreal, 3ds Max)')], default='OPENGL',
                         description='Normal map green channel convention')
+    uv_method: EnumProperty(name='UV Method', default='AUTO',
+                            items=[('AUTO', 'Auto', 'Smart UV Project and xatlas both tried, the one that uses the '
+                                                    'texture better kept (more covered, even texel size)'),
+                                   ('SMART', 'Smart UV', 'Blender\'s Smart UV Project (as before 0.24.366)'),
+                                   ('XATLAS', 'xatlas', 'xatlas (open-source atlas maker): charts grown by '
+                                                        'flatness and straight borders, packed by their real shape')],
+                            description='How UVs are made when the low has none (or New UVs is on)')
     new_uv: BoolProperty(name='New UVs', default=False,
                          description=f'Smart UV Project into a new UV layer "{UV_NAME}" even when the low has UVs (off: '
                          'its own UVs, Smart UV only when it has none)')
@@ -214,6 +227,7 @@ def ensure_uv(context, low, new=False, res=2048):
         lay = me.uv_layers.new(name=UV_NAME if (new or not me.uv_layers) else None)
     me.uv_layers.active = lay
     lay.active_render = True
+    lay_name = lay.name                              # (0.24.366 read now: Edit Mode below makes ``lay`` stale)
     keep = _select_state(me)
     prev_active = context.view_layer.objects.active
     prev_sel = [o for o in context.selected_objects]
@@ -238,7 +252,45 @@ def ensure_uv(context, low, new=False, res=2048):
             except RuntimeError:
                 pass
         context.view_layer.objects.active = prev_active
+    st = settings(context)
+    how = getattr(st, 'uv_method', 'SMART') if st is not None else 'SMART'
+    if how != 'SMART':
+        return _try_xatlas(low, res, lay_name, how == 'XATLAS') or 'smart'
     return 'smart'
+
+
+def _try_xatlas(low, res, name, force=False):
+    """0.24.366 (user: "uv도 블렌더 아니어도 되고 오픈소스 가져와도 되니까 최대한 빠르고 퀄 좋게") the xatlas unwrap
+    (fast_uv) of a copy of the low, kept when it uses the texture better than Smart UV Project: more of the square
+    covered, weighed against uneven texel density (score = cover x exp(-distortion); measured on the user's parts:
+    xatlas covered more in 5 of 6, the body a little less even).  A polygon xatlas puts across two charts is split
+    into triangles - only on a Retopo low (``mch_rb_high``); the user's own mesh keeps its faces (then Smart UV
+    unless nothing splits).  Returns 'xatlas' or None (Smart UV stays)."""
+    from . import fast_uv as fu
+    if not fu.available():
+        return None
+    me = low.data
+    s0 = fu.score(me, name)
+    cp = me.copy()
+    try:
+        r = fu.unwrap(cp, res, layer=name, quality=2)
+        if r is None:
+            return None
+        ours = bool(low.get('mch_rb_high'))
+        if r[2] and not ours:
+            return None
+        s1 = fu.score(cp, name)
+        if not force and s1 <= s0:
+            return None
+        cp.name = me.name
+        low.data = cp
+        if me.users == 0:
+            bpy.data.meshes.remove(me)
+        cp = None
+        return 'xatlas'
+    finally:
+        if cp is not None and cp.users == 0:
+            bpy.data.meshes.remove(cp)
 
 
 def uv_seams(me, eps=1e-5):
@@ -299,13 +351,22 @@ def smooth_low(low, angle):
 
 
 # ---------------------------------------------------------------------------------------------------- images, materials
+DEEP_KINDS = {'NORMAL', 'HEIGHT', 'CURV'}
+
+
 def image_for(low, kind, res):
     name = f'{low.name}_{SUFFIX[kind]}'
     img = bpy.data.images.get(name)
     if img is not None and (img.size[0] != res or img.size[1] != res):
         img.scale(res, res)
+    # 0.24.366 Normal / Height / Curvature in 16 bits (saved and packed as 16-bit PNG): 8 bits band the slow slopes
+    # of a normal map (stair-steps in the light); colours stay 8-bit
+    deep = kind in DEEP_KINDS
+    if img is not None and deep and not img.is_float and img.source == 'GENERATED':
+        bpy.data.images.remove(img)
+        img = None
     if img is None:
-        img = bpy.data.images.new(name, res, res, alpha=False, float_buffer=False)
+        img = bpy.data.images.new(name, res, res, alpha=False, float_buffer=deep)
     img.colorspace_settings.name = 'sRGB' if kind in {'COLOR', 'EMIT'} else 'Non-Color'
     img[IMG_KEY] = f'{low.name}|{kind}'
     return img
@@ -803,7 +864,8 @@ def bake_pair_steps(context, low, highs, st, keep_state=None):
                     got = fast_bake.bake_maps(context, low, highs, res, res, ext, fast_kinds, st.green,
                                               int(st.margin), ao_samples=int(st.ao_samples),
                                               ao_dist=size * float(st.ao_distance) / 100.0,
-                                              use_gpu=bool(getattr(st, 'gpu', False)))
+                                              use_gpu=bool(getattr(st, 'gpu', False)),
+                                              aa=int(getattr(st, 'aa', '1')))
                 except RuntimeError as ex:
                     print('Mecha Lab fast bake: Cycles instead -', ex)
                     got = None
@@ -1583,6 +1645,8 @@ def draw(layout, context):
     r_f = col.row(align=True)                                         # 0.24.340 (0.24.341 No High Poly too)
     r_f.prop(st, 'fast', toggle=True, icon='SORTTIME')
     if st.fast:
+        if hasattr(st, 'aa'):                                         # 0.24.366
+            r_f.prop(st, 'aa', text='')
         r_f.prop(st, 'gpu', toggle=True, icon='MEMORY')                # 0.24.346 its rays on the graphics card
         if st.gpu:
             col.operator('mch.gpu_bake_check', icon='TIME')
@@ -1607,6 +1671,8 @@ def draw(layout, context):
     sub.prop(st, 'sharp_angle', text='')
     r = col.row(align=True)
     r.prop(st, 'new_uv', toggle=True)
+    if hasattr(st, 'uv_method'):                     # 0.24.366
+        r.prop(st, 'uv_method', text='')
     r.prop(st, 'use_on_low', toggle=True)
     r.prop(st, 'show', toggle=True)
     r = col.row(align=True)

@@ -161,8 +161,40 @@ def _high_arrays(context, highs, want_curv=False):
             np.concatenate(Cs) if want_curv else None)
 
 
+AA_MAX_TEXELS = 8192 * 8192    # 0.24.366 Anti-Aliasing bakes at aa x the size: never past this many texels
+
+
 def bake_maps(context, low, highs, w, h, ext, kinds=('NORMAL',), green='OPENGL', margin=16, threads=None,
-              ao_samples=64, ao_dist=1.0, use_gpu=False):
+              ao_samples=64, ao_dist=1.0, use_gpu=False, aa=1):
+    """0.24.366 ``aa`` > 1 (user: "베이크 퀄 좋게"): Anti-Aliasing - baked at aa x the size and each aa x aa block
+    averaged down (Substance's "subsampling"): a texel on an edge gets the mix of what lies in it, not one ray's
+    either-or (stair-steps along hard edges).  The AO rays are shared among the sub-texels (the same rays a texel
+    in all), so the AO costs about the same; the normal rays cost aa^2 x (they are the cheap part)."""
+    aa = max(1, int(aa))
+    while aa > 1 and w * h * aa * aa > AA_MAX_TEXELS:
+        aa -= 1
+    if aa == 1:
+        return _bake_maps(context, low, highs, w, h, ext, kinds, green, margin, threads, ao_samples, ao_dist, use_gpu)
+    r = _bake_maps(context, low, highs, w * aa, h * aa, ext, kinds, green, margin * aa, threads,
+                   max(4, int(round(ao_samples / (aa * aa)))), ao_dist, use_gpu)
+    out = {}
+    for k, v in r.items():
+        if not isinstance(v, np.ndarray):
+            out[k] = v
+            continue
+        a = v.reshape(h, aa, w, aa, 4).mean(axis=(1, 3))
+        if k == 'NORMAL':                            # (the vectors averaged, then made unit again)
+            n = a[..., :3] * 2.0 - 1.0
+            n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-8)
+            a[..., :3] = n * 0.5 + 0.5
+        a[..., 3] = 1.0
+        out[k] = np.ascontiguousarray(a, np.float32)
+    out['aa'] = aa
+    return out
+
+
+def _bake_maps(context, low, highs, w, h, ext, kinds=('NORMAL',), green='OPENGL', margin=16, threads=None,
+               ao_samples=64, ao_dist=1.0, use_gpu=False):
     """The maps ``kinds`` (NORMAL / HEIGHT / CURV / AO - 0.24.341: ``ao_samples`` cosine rays a texel from the high's
     point, ``ao_dist`` world units) of ``highs`` onto ``low`` (w x h), all from the same rays, with
     the cage ``ext`` (world units).  Returns {kind: pixels (h, w, 4) float32}, 'HEIGHT_RANGE': the height range

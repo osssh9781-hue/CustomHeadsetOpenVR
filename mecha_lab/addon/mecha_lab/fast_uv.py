@@ -75,47 +75,100 @@ def available():
 
 
 def unwrap(me, res=2048, padding=None, quality=1, layer=None):
-    """New UVs for mesh ``me`` by xatlas into UV layer ``layer`` (made / made active).  ``quality`` 1 (fast) .. 3
-    (more chart-growing passes, brute-force packing).  Returns (charts, seconds) or None when the library is
-    missing / failed (the caller unwraps another way)."""
+    """New UVs for mesh ``me`` by xatlas into UV layer ``layer`` (made / made active).  ``quality`` 1 (fast) or 2
+    (more chart-growing passes).  The charts are made from the mesh's triangles (xatlas's own polygon input breaks:
+    overlapping charts, measured); each corner of a polygon takes its triangle's uv - a polygon whose triangles
+    landed in different charts is split into its triangles first (``split`` in the result).  Returns
+    (charts, seconds, split polygons) or None when the library is missing / failed (the caller unwraps another
+    way)."""
     L = lib()
     if L is None or not len(me.polygons):
         return None
     t0 = time.perf_counter()
-    nv, nf = len(me.vertices), len(me.polygons)
-    V = np.empty(nv * 3, np.float32)
-    me.vertices.foreach_get('co', V)
-    fvc = np.empty(nf, np.int32)
-    me.polygons.foreach_get('loop_total', fvc)
-    if fvc.max() > 255:
-        return None
-    idx = np.empty(len(me.loops), np.int32)
-    me.loops.foreach_get('vertex_index', idx)
-    mat = np.empty(nf, np.int32)
-    me.polygons.foreach_get('material_index', mat)
-    fvc8 = np.ascontiguousarray(fvc, np.uint8)
-    uv = np.zeros(len(me.loops) * 2, np.float32)
-    w, h, nc = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
-    pad = int(padding if padding is not None else max(2, round(int(res) / 256)))
-    rc = L.mxatlas_run(nv, V.ctypes.data_as(_FP), nf, fvc8.ctypes.data_as(_UP), idx.ctypes.data_as(_IP),
-                       mat.ctypes.data_as(_IP), int(res), pad, {1: 1, 2: 2, 3: 4}.get(int(quality), 1), 0.0,
-                       1 if int(quality) >= 3 else 0, uv.ctypes.data_as(_FP), ctypes.byref(w), ctypes.byref(h),
-                       ctypes.byref(nc))
-    if rc != 0:
-        print(f'[Mecha Lab] xatlas failed ({rc})')
-        return None
+    for _round in range(2):
+        out = _run(L, me, res, padding, quality)
+        if out is None:
+            return None
+        uvt, lt, tp, nc = out
+        # each loop's uv from every triangle corner on it: they must agree
+        flat = lt.ravel()
+        order = np.argsort(flat, kind='stable')
+        fl = flat[order]
+        u = uvt.reshape(-1, 2)[order]
+        first = np.r_[True, fl[1:] != fl[:-1]]
+        grp = np.cumsum(first) - 1
+        ref = u[first][grp]
+        bad_loops = np.unique(fl[np.abs(u - ref).max(axis=1) > 1e-6])
+        if not len(bad_loops) or _round == 1:
+            break
+        # polygons whose triangles fell in different charts: split into their triangles, then again
+        li = np.empty(len(me.loops), np.int64)
+        pol = np.repeat(np.arange(len(me.polygons)), [p.loop_total for p in me.polygons])
+        bad_polys = np.unique(pol[bad_loops])
+        import bmesh
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.triangulate(bm, faces=[bm.faces[i] for i in bad_polys.tolist()], quad_method='BEAUTY',
+                              ngon_method='BEAUTY')
+        bm.to_mesh(me)
+        bm.free()
+        split = len(bad_polys)
+    else:
+        split = 0
+    split = locals().get('split', 0)
+    uv = np.zeros((len(me.loops), 2), np.float32)
+    uv[lt.ravel()] = uvt.reshape(-1, 2)
     name = layer or 'UVMap'
     lay = me.uv_layers.get(name) or me.uv_layers.new(name=name)
-    lay.data.foreach_set('uv', uv)
+    lay.data.foreach_set('uv', uv.ravel())
     me.uv_layers.active = lay
     try:
         lay.active_render = True
     except AttributeError:
         pass
-    return nc.value, time.perf_counter() - t0
+    return nc, time.perf_counter() - t0, split
 
 
-def stats(me, layer=None):
+def _run(L, me, res, padding, quality):
+    me.calc_loop_triangles()
+    nv, nt = len(me.vertices), len(me.loop_triangles)
+    V = np.empty(nv * 3, np.float32)
+    me.vertices.foreach_get('co', V)
+    V3 = V.reshape(-1, 3)                            # (xatlas drops faces under a fixed area: the part scaled to
+    lo_, hi_ = V3.min(0), V3.max(0)                  #  about 100 units first - the uvs do not depend on the scale)
+    V = np.ascontiguousarray(((V3 - lo_) * (100.0 / max(float((hi_ - lo_).max()), 1e-12))).ravel(), np.float32)
+    tv = np.empty(nt * 3, np.int32)
+    me.loop_triangles.foreach_get('vertices', tv)
+    lt = np.empty(nt * 3, np.int32)
+    me.loop_triangles.foreach_get('loops', lt)
+    tp = np.empty(nt, np.int32)
+    me.loop_triangles.foreach_get('polygon_index', tp)
+    mat = np.empty(len(me.polygons), np.int32)
+    me.polygons.foreach_get('material_index', mat)
+    mat = np.ascontiguousarray(mat[tp], np.int32)
+    fvc = np.full(nt, 3, np.uint8)
+    uvt = np.zeros(nt * 3 * 2, np.float32)
+    w, h, nc = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    pad = int(padding if padding is not None else max(2, round(int(res) / 256)))
+    rc = L.mxatlas_run(nv, V.ctypes.data_as(_FP), nt, fvc.ctypes.data_as(_UP), tv.ctypes.data_as(_IP),
+                       mat.ctypes.data_as(_IP), int(res), pad, 2 if int(quality) >= 2 else 1, 0.0, 0,
+                       uvt.ctypes.data_as(_FP), ctypes.byref(w), ctypes.byref(h), ctypes.byref(nc))
+    if rc != 0:
+        print(f'[Mecha Lab] xatlas failed ({rc})')
+        return None
+    return uvt.reshape(nt, 3, 2), lt.reshape(nt, 3), tp, nc.value
+
+
+def score(me, layer=None):
+    """How well the UVs use the texture: covered share x exp(-area distortion) (0 = none)."""
+    st = stats(me, layer, islands=False)
+    if st is None:
+        return 0.0
+    return st[0] * float(np.exp(-st[1]))
+
+
+def stats(me, layer=None, islands=True):
     """(share of the 0..1 square the UV faces cover, mean area distortion |log(uv area share / 3D area share)|,
     number of islands) - to compare unwraps."""
     import bmesh
@@ -141,6 +194,8 @@ def stats(me, layer=None):
     ok = (a3 > 0) & (auv > 0)
     cover = float(auv.sum())
     dist = float(np.mean(np.abs(np.log((auv[ok] / auv[ok].sum()) / (a3[ok] / a3[ok].sum()))))) if ok.any() else 0.0
+    if not islands:
+        return cover, dist, 0
     # islands: corners joined across edges where the uvs agree
     bm = bmesh.new()
     bm.from_mesh(me)

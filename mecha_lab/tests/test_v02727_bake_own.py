@@ -55,7 +55,7 @@ info = bm.LAST
 check(f'baked: {", ".join(info["maps"])}; Height left out (needs a high) - {msg[:80]}',
       info['maps'] == ['NORMAL', 'AO', 'COLOR', 'ROUGH', 'METAL', 'EMIT'] and info['skipped'] == ['HEIGHT']
       and 'needs a high poly' in msg)
-check('... UVs made (it had none)', info['uv'] == 'smart' and len(ob.data.uv_layers) == 1)
+check('... UVs made (it had none)', info['uv'] in ('smart', 'xatlas') and len(ob.data.uv_layers) == 1)
 
 
 def raw(kind):
