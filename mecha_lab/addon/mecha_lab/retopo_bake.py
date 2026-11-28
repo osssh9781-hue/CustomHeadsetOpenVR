@@ -383,7 +383,8 @@ def joined_high(context, parts, faces, method='QUAD'):
     me = bpy.data.meshes.new(name)
     bm_.to_mesh(me)
     bm_.free()
-    if method != 'WRAP' and len(parts) > 1:
+    if method not in ('WRAP', 'HARD') and len(parts) > 1:      # (0.24.366 Hard Low: joined as they are - the faces
+                                                               #  buried in another piece are dropped, edges kept)
         area = sum(p.area for p in me.polygons)
         quad = math.sqrt(max(area, 1e-12) / max(4, int(faces)))
         tmp = bpy.data.objects.new('_mch_join_tmp', me)
@@ -506,6 +507,7 @@ def make_low_steps(context, high, faces, method='QUAD', low=None):
         for lay in list(me.uv_layers):               # (the remesh makes new faces: old UVs do not fit)
             me.uv_layers.remove(lay)
         yield (0.1, (f'Decimate to about {int(faces):,} faces' if method == 'DECIMATE' else
+                     'Hard Low: the fewest faces that keep the shape' if method == 'HARD' else
                      f'Quad remesh to about {int(faces):,} faces (one step - please wait)'))
     me.name = high.name + '_Low'
     if low is None:
@@ -525,6 +527,12 @@ def make_low_steps(context, high, faces, method='QUAD', low=None):
     low[HIGH_KEY] = high.name
     if method == 'DECIMATE':
         note = decimate_low(context, high, low, faces)
+    elif method == 'HARD':                           # 0.24.366 the fewest faces, the edges kept (hard_low.py)
+        from . import hard_low
+        S = context.scene
+        note = hard_low.make(context, high, low, faces, auto=bool(getattr(S, 'mch_rb_auto', True)),
+                             tol=float(getattr(S, 'mch_rb_tol', 0.1)) / 100.0,
+                             quads=bool(getattr(S, 'mch_rb_quads', True)))
     elif method != 'WRAP':
         before = len(me.polygons)
         try:
@@ -555,7 +563,9 @@ def make_low_steps(context, high, faces, method='QUAD', low=None):
                 bpy.data.meshes.remove(old)
             note = note2 or note
     yield (0.97, 'Finishing')
-    note2 = tidy_low(context, high, low)
+    # (0.24.366 Hard Low: its open sides are where pieces meet - the faces buried in the other piece dropped on
+    #  purpose; zipping / filling them would weld the pieces together and turn faces)
+    note2 = '' if method == 'HARD' else tidy_low(context, high, low)
     if note2:
         note = (note + ' | ' if note else '') + note2
     if not low.data.materials:
@@ -1031,7 +1041,17 @@ def draw(layout, context, colour=None):
     manual_retopo.draw_button(box, context)
     box.row(align=True).prop(S, 'mch_rb_method', expand=True)
     col = box.column(align=True)
-    col.prop(S, 'mch_rb_faces')
+    if S.mch_rb_method == 'HARD' and hasattr(S, 'mch_rb_auto'):     # 0.24.366
+        r_ = col.row(align=True)
+        r_.prop(S, 'mch_rb_auto', toggle=True)
+        if S.mch_rb_auto:
+            r_.prop(S, 'mch_rb_tol')
+        else:
+            r_.prop(S, 'mch_rb_faces')
+        if hasattr(S, 'mch_rb_quads'):
+            col.prop(S, 'mch_rb_quads', toggle=True)
+    else:
+        col.prop(S, 'mch_rb_faces')
     if S.mch_rb_method == 'DECIMATE':                # 0.24.353 Decimate: pairs of triangles as quads
         if hasattr(S, 'mch_rb_quads'):
             r_ = col.row(align=True)
@@ -1039,7 +1059,7 @@ def draw(layout, context, colour=None):
             sub_ = r_.row(align=True)
             sub_.active = S.mch_rb_quads
             sub_.prop(S, 'mch_rb_allq', toggle=True)
-    elif hasattr(S, 'mch_rb_hard'):                  # 0.24.255 Wrap keeps them too
+    elif S.mch_rb_method != 'HARD' and hasattr(S, 'mch_rb_hard'):   # 0.24.255 Wrap keeps them too
         col.prop(S, 'mch_rb_hard', toggle=True)
     parts = selected_parts(context) if hasattr(S, 'mch_rb_join') else []
     one = len(parts) > 1 and S.mch_rb_join == 'ONE'
@@ -1198,7 +1218,16 @@ def register():
                ('WRAP', 'Vacuum Wrap', 'All even quads laid onto the high: the shape itself turned into quads (holes, '
                                 'hollows and arms kept) or a box, whichever lies on it better'),
                ('DECIMATE', 'Decimate', 'The high decimated (detail kept where the shape needs it, the shape '
-                                        'itself), then snapped onto the high: good for baking')])
+                                        'itself), then snapped onto the high: good for baking'),
+               ('HARD', 'Hard Low', 'Hard-surface parts that never bend: the fewest faces that keep the shape and '
+                                    'its edges (a careful decimate: doubled points welded, faces buried inside other '
+                                    'pieces dropped - joined kitbash pieces become one clean low)')])
+    bpy.types.Scene.mch_rb_auto = BoolProperty(
+        name='Fewest Faces', default=True,
+        description='Hard Low: find the smallest face count that stays within Tolerance (off: aim at Faces)')
+    bpy.types.Scene.mch_rb_tol = bpy.props.FloatProperty(
+        name='Tolerance %', default=0.1, min=0.005, max=5.0, precision=3,
+        description='Hard Low: how far the low may miss the high (99 % of its surface), as a share of its size')
     bpy.types.Scene.mch_rb_quads = BoolProperty(
         name='Allow Quads', default=True,
         description='Decimate: pairs of triangles joined into quads (off: all triangles)')
@@ -1209,7 +1238,8 @@ def register():
 
 
 def unregister():
-    for a in ('mch_rb_faces', 'mch_rb_method', 'mch_rb_hard', 'mch_rb_join', 'mch_rb_quads', 'mch_rb_allq'):
+    for a in ('mch_rb_faces', 'mch_rb_method', 'mch_rb_hard', 'mch_rb_join', 'mch_rb_quads', 'mch_rb_allq',
+              'mch_rb_auto', 'mch_rb_tol'):
         if hasattr(bpy.types.Scene, a):
             delattr(bpy.types.Scene, a)
     for c in reversed(CLASSES):
