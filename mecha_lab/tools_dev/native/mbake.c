@@ -239,6 +239,78 @@ static int occluded(const BVH *b, const float *o, const float *d, float tmin, fl
   return 0;
 }
 
+/* v11 (0.24.366, user: "미스 보정도 해 줘"): the nearest point of the high to a point - for a texel whose cage ray
+ * met nothing.  Closest point on a triangle (Ericson, Real-Time Collision Detection 5.1.5), the BVH walked nearest box
+ * first, boxes farther than the best so far skipped. */
+static int g_missfix = 0;
+
+static void closest_tri(const float *p, const float *a, const float *b, const float *c, float *q, float *bu, float *bv) {
+  float ab[3], ac[3], ap[3];
+  for (int k = 0; k < 3; k++) { ab[k] = b[k] - a[k]; ac[k] = c[k] - a[k]; ap[k] = p[k] - a[k]; }
+  float d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2], d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+  float u, v;
+  if (d1 <= 0.f && d2 <= 0.f) { u = 0.f; v = 0.f; goto out; }
+  float bp[3]; for (int k = 0; k < 3; k++) bp[k] = p[k] - b[k];
+  float d3 = ab[0] * bp[0] + ab[1] * bp[1] + ab[2] * bp[2], d4 = ac[0] * bp[0] + ac[1] * bp[1] + ac[2] * bp[2];
+  if (d3 >= 0.f && d4 <= d3) { u = 1.f; v = 0.f; goto out; }
+  float vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.f && d1 >= 0.f && d3 <= 0.f) { u = d1 / (d1 - d3); v = 0.f; goto out; }
+  float cp[3]; for (int k = 0; k < 3; k++) cp[k] = p[k] - c[k];
+  float d5 = ab[0] * cp[0] + ab[1] * cp[1] + ab[2] * cp[2], d6 = ac[0] * cp[0] + ac[1] * cp[1] + ac[2] * cp[2];
+  if (d6 >= 0.f && d5 <= d6) { u = 0.f; v = 1.f; goto out; }
+  float vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.f && d2 >= 0.f && d6 <= 0.f) { u = 0.f; v = d2 / (d2 - d6); goto out; }
+  float va = d3 * d6 - d5 * d4;
+  if (va <= 0.f && (d4 - d3) >= 0.f && (d5 - d6) >= 0.f) {
+    float w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); u = 1.f - w; v = w; goto out;
+  }
+  { float den = 1.f / (va + vb + vc); u = vb * den; v = vc * den; }
+out:
+  for (int k = 0; k < 3; k++) q[k] = a[k] + ab[k] * u + ac[k] * v;
+  *bu = u; *bv = v;
+}
+
+static float box_d2(const float *p, const Node *n) {
+  float d = 0.f;
+  for (int a = 0; a < 3; a++) {
+    float e = p[a] < n->mn[a] ? n->mn[a] - p[a] : (p[a] > n->mx[a] ? p[a] - n->mx[a] : 0.f);
+    d += e * e;
+  }
+  return d;
+}
+
+/* the nearest point of the high within sqrt(maxd2): its triangle and barycentrics (u at the 2nd corner, v at the 3rd),
+ * or -1 */
+static int nearest(const BVH *b, const float *p, float maxd2, float *uo, float *vo, float *dist2) {
+  int stack[96], sp = 0, hit = -1;
+  float best = maxd2;
+  stack[sp++] = 0;
+  while (sp) {
+    const Node *n = &b->nodes[stack[--sp]];
+    if (box_d2(p, n) > best) continue;
+    if (n->count > 0) {
+      for (int i = n->left; i < n->left + n->count; i++) {
+        int t = b->idx[i];
+        const float *p0 = b->V + b->T[t * 3] * 3, *p1 = b->V + b->T[t * 3 + 1] * 3, *p2 = b->V + b->T[t * 3 + 2] * 3;
+        float q[3], u, v;
+        closest_tri(p, p0, p1, p2, q, &u, &v);
+        float d = (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]) + (q[2] - p[2]) * (q[2] - p[2]);
+        if (d < best) { best = d; hit = t; *uo = u; *vo = v; }
+      }
+    } else {
+      int l = n->left, r = -n->count;
+      if (sp > 92) continue;
+      float dl = box_d2(p, &b->nodes[l]), dr = box_d2(p, &b->nodes[r]);
+      if (dl < dr) { if (dr <= best) stack[sp++] = r; if (dl <= best) stack[sp++] = l; }
+      else { if (dl <= best) stack[sp++] = l; if (dr <= best) stack[sp++] = r; }
+    }
+  }
+  *dist2 = best;
+  return hit;
+}
+
+EXPORT void mbake_set_missfix(int on) { g_missfix = on; }
+
 static inline unsigned int hash32(unsigned int x) {
   x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
   return x;
@@ -284,6 +356,36 @@ static void run_job(Job *j) {
     }
     float tt, u, v, n[3];
     int h = trace(j->bvh, o, d, j->maxdist, &tt, &u, &v);
+    if (h < 0 && g_missfix) {
+      /* v11: the cage ray met nothing - along the low's own normal both ways from its point (the high a little past
+       * the cage, or under the low past the rear), then the high's nearest point */
+      float bt = 1e30f, bu = 0.f, bv = 0.f; int bh = -1; float bd[3] = {0, 0, 0}, bo[3] = {0, 0, 0};
+      for (int sgn = -1; sgn <= 1; sgn += 2) {
+        float od[3] = {N[0] * sgn, N[1] * sgn, N[2] * sgn}, oo[3], t2, u2, v2;
+        for (int a = 0; a < 3; a++) oo[a] = P[a] - od[a] * j->maxdist * 1e-4f;
+        int h2 = trace(j->bvh, oo, od, j->maxdist * 1.5f, &t2, &u2, &v2);
+        if (h2 >= 0 && t2 < bt) { bt = t2; bh = h2; bu = u2; bv = v2; memcpy(bd, od, sizeof bd); memcpy(bo, oo, sizeof bo); }
+      }
+      if (bh < 0) {
+        float d2;
+        int h3 = nearest(j->bvh, P, j->maxdist * j->maxdist * 4.f, &bu, &bv, &d2);
+        if (h3 >= 0) {
+          const float *p0 = j->bvh->V + j->bvh->T[h3 * 3] * 3, *p1 = j->bvh->V + j->bvh->T[h3 * 3 + 1] * 3,
+                      *p2 = j->bvh->V + j->bvh->T[h3 * 3 + 2] * 3;
+          float q[3];
+          for (int a = 0; a < 3; a++) q[a] = p0[a] + (p1[a] - p0[a]) * bu + (p2[a] - p0[a]) * bv;
+          float dd[3] = {q[0] - P[0], q[1] - P[1], q[2] - P[2]};
+          float dl2 = sqrtf(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
+          bh = h3; bt = dl2;
+          memcpy(bo, P, sizeof bo);
+          if (dl2 > 1e-20f) { for (int a = 0; a < 3; a++) bd[a] = dd[a] / dl2; } else { memcpy(bd, N, sizeof bd); }
+        }
+      }
+      if (bh >= 0) {
+        h = bh; tt = bt; u = bu; v = bv;
+        memcpy(o, bo, sizeof bo); memcpy(d, bd, sizeof bd);
+      }
+    }
     if (j->ht) j->ht[px] = h;
     if (h < 0) {
       n[0] = N[0]; n[1] = N[1]; n[2] = N[2];
@@ -397,7 +499,7 @@ static void margin_fill(float *out, int ch, const unsigned char *mask, int w, in
   free(ring); free(m);
 }
 
-EXPORT int mbake_version(void) { return 10; }
+EXPORT int mbake_version(void) { return 11; }
 
 /* v2: the Normal map and, in the same rays, the Height (hit distance along the low's normal, world units; NULL: not
  * wanted) and a value of the high's points (hA, e.g. its curvature, between the hit triangle's corners; NULL: not
