@@ -1981,6 +1981,64 @@ class MCH_OT_rig_jiggle(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def bake_jiggle(context, arm, start=None, end=None):
+    """0.24.366 (research: the jiggle ran on playback only - never in the FBX / Unreal export) the jiggle chains
+    played from the first frame and their swing kept as keys on the chain bones (rotation), then their playback
+    jiggle off (the keys play it).  Returns how many bones were keyed."""
+    import json
+    scene = context.scene
+    chains = json.loads(arm.get(SPRING_KEY, '{}'))
+    if not chains:
+        return 0
+    names = [n for root in chains for n in _chain_from(arm, root)]
+    start = scene.frame_start if start is None else start
+    end = scene.frame_end if end is None else end
+    keep = scene.frame_current
+    for key in [k for k in _STATE if k[0] == arm.name]:
+        _STATE.pop(key, None)
+    keyed = set()
+    try:
+        for f in range(start, end + 1):
+            scene.frame_set(f)                       # (the jiggle handler moves the chain for this frame)
+            for n in names:
+                pb = arm.pose.bones.get(n)
+                if pb is None:
+                    continue
+                path = 'rotation_quaternion' if pb.rotation_mode == 'QUATERNION' else \
+                    'rotation_axis_angle' if pb.rotation_mode == 'AXIS_ANGLE' else 'rotation_euler'
+                pb.keyframe_insert(path, frame=f, group=n)
+                keyed.add(n)
+    finally:
+        for root in list(chains):
+            set_jiggle(arm, root, False)
+        scene.frame_set(keep)
+    arm['mch_jiggle_baked'] = json.dumps(chains)     # (what was baked, to switch it back on)
+    return len(keyed)
+
+
+class MCH_OT_rig_jiggle_bake(bpy.types.Operator):
+    """Keep the jiggle as keys (frame range): it plays without the add-on and goes out with the FBX / Unreal export.
+    The playback jiggle of those chains is switched off (the keys do it)"""
+    bl_idname = 'mch.rig_jiggle_bake'
+    bl_label = 'Bake Jiggle'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        arm = rig_of(context.active_object)
+        return arm is not None and arm.get(SPRING_KEY, '{}') not in ('{}', '')
+
+    def execute(self, context):
+        arm = rig_of(context.active_object)
+        n = bake_jiggle(context, arm)
+        if not n:
+            self.report({'WARNING'}, 'No jiggle chain on this rig (Jiggle On first)')
+            return {'CANCELLED'}
+        sc = context.scene
+        self.report({'INFO'}, f'Jiggle baked: {n} bone(s) keyed, frames {sc.frame_start}-{sc.frame_end}')
+        return {'FINISHED'}
+
+
 class MCH_OT_rig_mirror(bpy.types.Operator):
     """Copy the bones of one side to the other, mirrored (after you placed them on one side)"""
     bl_idname = 'mch.rig_mirror'
@@ -2393,6 +2451,7 @@ def draw(layout, context):
             r.operator('mch.rig_piston', text='Piston (2 parts)')
         r.operator('mch.rig_jiggle', text='Jiggle On').on = True
         r.operator('mch.rig_jiggle', text='Jiggle Off').on = False
+        r.operator('mch.rig_jiggle_bake', text='Bake Jiggle', icon='KEYINGSET')     # 0.24.366
         if 'mch_curl' in arm:                        # 0.24.259 all the fingers at once
             r = box.row(align=True)
             r.prop(arm, '["mch_curl"]', text='Finger Curl', slider=True)
@@ -2420,7 +2479,7 @@ def draw(layout, context):
             r.operator('mch.rig_limit', text='Hatch').kind = 'HATCH'
 
 
-CLASSES = (MCH_PG_Rig, MCH_OT_rig_make, MCH_OT_rig_name_by_place, MCH_OT_rig_bind, MCH_OT_rig_edit, MCH_OT_rig_link, MCH_OT_rig_jiggle,
+CLASSES = (MCH_PG_Rig, MCH_OT_rig_make, MCH_OT_rig_name_by_place, MCH_OT_rig_bind, MCH_OT_rig_edit, MCH_OT_rig_link, MCH_OT_rig_jiggle, MCH_OT_rig_jiggle_bake,
            MCH_OT_rig_mirror, MCH_OT_rig_limit, MCH_OT_rig_piston, MCH_OT_rig_click, MCH_OT_rig_delete, MCH_OT_rig_ik)
 
 

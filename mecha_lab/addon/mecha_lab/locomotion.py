@@ -43,6 +43,13 @@ class MCH_PG_Loco(bpy.types.PropertyGroup):
     in_place: BoolProperty(name='In Place', default=True,
                            description='The root stays (a game engine moves the character); off: it walks forward')
     loops: IntProperty(name='Loops', default=1, min=1, max=20, description='Cycles to key (In Place: 1 loops for ever)')
+    # 0.24.366 (research: no heel-toe roll, no start / stop) both off by default: the cycles as before
+    foot_roll: FloatProperty(name='Foot Roll', default=0.0, min=0.0, max=1.0, subtype='FACTOR',
+                             description='Heel strike (toes up as the foot lands) and push-off (the heel lifts, the '
+                                         'foot rolls over the toes as it leaves the ground); 0 = flat feet as before')
+    ease: BoolProperty(name='Start / Stop', default=False,
+                       description='Not In Place, 2+ loops: the first cycle starts from standing and the last one '
+                                   'comes to a stop (the steps grow and shrink); off = full speed all the way')
     folder: StringProperty(name='Folder', default='//export/', subtype='DIR_PATH',
                            description='Where the Unreal FBX goes (// = next to the .blend)')
 
@@ -96,6 +103,31 @@ def foot_offset(p, duty, stride, lift):
     t = (p - duty) / (1.0 - duty)
     s = 0.5 - 0.5 * math.cos(math.pi * t)              # (eases out of and into the ground)
     return (-0.5 + s) * D, lift * math.sin(math.pi * t)
+
+
+def _foot_roll(arm, n, rest, q, duty, roll):
+    """0.24.366 the foot's roll at phase ``q``: landing on the heel (toes up 15 deg x roll, flat by 15 % of the
+    stance), pushing off over the toes (the heel up to 30 deg x roll at the end of the stance), and that easing out
+    over the first 30 % of the swing.  Turned about the heel (the foot control's head) or the toes (its tail)."""
+    b = arm.data.bones.get(n)
+    if b is None or roll <= 0.0:
+        return Matrix.Identity(4)
+    heel = rest.to_translation()
+    toe = rest @ Vector((0.0, max(b.length, 1e-4), 0.0))
+    a, pivot = 0.0, heel
+    if q < duty:
+        t = q / duty
+        if t < 0.15:
+            a, pivot = math.radians(15.0) * roll * (1.0 - t / 0.15), heel
+        elif t > 0.65:
+            a, pivot = -math.radians(30.0) * roll * (t - 0.65) / 0.35, toe
+    else:
+        t = (q - duty) / max(1e-6, 1.0 - duty)
+        if t < 0.3:
+            a, pivot = -math.radians(30.0) * roll * (1.0 - t / 0.3), toe
+    if abs(a) < 1e-9:
+        return Matrix.Identity(4)
+    return Matrix.Translation(pivot) @ Matrix.Rotation(a, 4, 'X') @ Matrix.Translation(-pivot)
 
 
 def auto_phases(arm, feet, gait):
@@ -189,11 +221,24 @@ def make_cycle(context, arm, st):
     crouch = (0.025 if st.gait == 'IDLE' else 0.07 if st.gait == 'WALK' else 0.11) * L    # (legs a little bent:
                                                                     #  the feet always reached)
     total = F * loops
+    easing = bool(getattr(st, 'ease', False)) and not st.in_place and loops >= 2 and st.gait != 'IDLE'
+    roll = float(getattr(st, 'foot_roll', 0.0)) if st.gait != 'IDLE' else 0.0
+
+    def amount(f):                                   # 0.24.366 Start / Stop: the steps' share at frame f
+        if not easing:
+            return 1.0
+        x = min(f / F, (total - f) / F)              # (cycles from the nearer end)
+        x = max(0.0, min(1.0, x))
+        return x * x * (3.0 - 2.0 * x)
+    dist = [0.0]                                     # (the distance gone at each frame: the steps' share summed)
+    for f in range(1, total + 1):
+        dist.append(dist[-1] + 0.5 * (amount(f - 1) + amount(f)) * stride / F)
     for f in range(total + 1):
         p = (f % F) / F if F else 0.0
         frame = context.scene.frame_start + f
         cyc = 2 * math.pi * p
-        travel = 0.0 if st.in_place else (f / F) * stride
+        travel = 0.0 if st.in_place else dist[f]
+        k_amt = amount(f)
         # the root: forward when not in place
         if 'root' in pbs:
             pr = pbs['root']
@@ -241,12 +286,14 @@ def make_cycle(context, arm, st):
             if st.gait == 'IDLE':
                 pb.matrix = rest[n]
             else:
-                fwd, lift = foot_offset(p + phases.get(n, 0.0), duty, stride, P['lift'])
+                fwd, lift = foot_offset(p + phases.get(n, 0.0), duty, stride * k_amt, P['lift'] * k_amt)
                 pitch = Matrix.Identity(4)
+                h = rest[n].to_translation()
                 if lift > 1e-6:                                 # (the toes down a little in the air)
-                    h = rest[n].to_translation()
                     pitch = (Matrix.Translation(h) @ Matrix.Rotation(math.radians(-18.0) * lift / max(P['lift'], 1e-6),
                                                                       4, 'X') @ Matrix.Translation(-h))
+                if roll > 0.0:                                  # 0.24.366 heel strike / push-off
+                    pitch = _foot_roll(arm, n, rest[n], (p + phases.get(n, 0.0)) % 1.0, duty, roll * k_amt) @ pitch
                 pb.matrix = Matrix.Translation((0, -fwd - travel, lift)) @ pitch @ rest[n]
             _key(pb, frame)
         # the arms (Human): against the legs - 0.24.249 (user: "걷는 포즈 이상해") swung from the shoulder as it
@@ -460,11 +507,13 @@ def draw(layout, context):
     if arm.get('mch_rig') == 'BODY':
         col.prop(st, 'arms', slider=True)
     col.prop(st, 'tail', slider=True)
+    col.prop(st, 'foot_roll', slider=True)           # 0.24.366
     r = box.row(align=True)
     r.prop(st, 'in_place', toggle=True)
     sub = r.row(align=True)
     sub.enabled = not st.in_place
     sub.prop(st, 'loops')
+    sub.prop(st, 'ease', toggle=True)
     r = pc.primary(box.row(align=True))
     r.scale_y = 1.3
     r.operator('mch.loco_make', text='Make Animation', icon='PLAY')
