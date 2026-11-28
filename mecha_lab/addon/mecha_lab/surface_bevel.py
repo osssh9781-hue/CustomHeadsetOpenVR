@@ -349,7 +349,7 @@ def finish(mesh, mode='CHAMFER', width=0.01, segments=3):
         return 0
     if len(mesh.polygons) >= LOCAL_MIN:
         try:
-            got = _finish_local(mesh, mode, width, segments)
+            got = local_run(mesh, width, lambda sub: _finish_mesh(sub, mode, width, segments))
         except (RuntimeError, ValueError, AttributeError, TypeError, IndexError, MemoryError) as ex:
             print('Mecha: surface bevel (local):', ex)
             got = None
@@ -378,8 +378,9 @@ def _finish_mesh(mesh, mode, width, segments):
         bm.free()
 
 
-def _finish_local(mesh, mode, width, segments):
-    """0.24.364 (a dense part: reading / writing all of it and the whole-part tidy after took most of the time) the
+def local_run(mesh, width, run_sub):
+    """``run_sub(sub)`` (a finish: returns its count) on the faces round the rim only.  0.24.364 (a dense part:
+    reading / writing all of it and the whole-part tidy after took most of the time) the
     faces round the rim - every face with a point within the width plus two edges of it, and two rings more - taken
     out as a small mesh, finished and tidied there, and put back (``region_cut.replace_faces``: the band's border
     points stay where they are).  Returns the rim edges finished, or None when the local path cannot be used."""
@@ -455,7 +456,7 @@ def _finish_local(mesh, mode, width, segments):
     sub, _used = rc.extract_faces(mesh, fmask, 'MCH_SurfBevel')
     sub0 = sub.copy()                                 # (the tidy then looks only at what the finish changed)
     try:
-        n = _finish_mesh(sub, mode, width, segments)
+        n = run_sub(sub)
         if not n:
             ex = mesh.attributes.get(EXACT)
             if ex is not None:
