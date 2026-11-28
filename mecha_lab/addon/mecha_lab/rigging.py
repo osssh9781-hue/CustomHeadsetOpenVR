@@ -2531,6 +2531,8 @@ def draw(layout, context):
         box.row(align=True).operator('mch.rig_delete', text='Delete Rig', icon='TRASH')
         from . import locomotion                 # 0.24.244 Auto Animation + Unreal FBX
         locomotion.draw(layout, context)
+        from . import perform                    # 0.24.367 act each part with the mouse / pen
+        perform.draw(layout, context)
         if arm.get(RIG_KEY) == 'MECHA':
             sub = layout.box()
             sub.label(text='TURN LIMIT  (the active part)', icon='CON_ROTLIMIT')
