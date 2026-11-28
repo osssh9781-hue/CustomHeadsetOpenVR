@@ -711,10 +711,30 @@ def has_polypaint(objs):
     return any(o is not None and o.type == 'MESH' and len(o.data.color_attributes) for o in objs)
 
 
+TEMPLATE = '.MCH Creature Template'
+
+
+def _template():
+    """0.24.366 the tree built once into a hidden material, every new Creature Shader a copy (see
+    ``mech_shader._template``: ~1.4 s per Apply was the tree being built node by node)."""
+    tpl = bpy.data.materials.get(TEMPLATE)
+    if tpl is not None and (tpl.get(KEY, 0) != VERSION or not is_creature(tpl)):
+        bpy.data.materials.remove(tpl)
+        tpl = None
+    if tpl is None:
+        tpl = bpy.data.materials.new(TEMPLATE)
+        build(tpl)
+    return tpl
+
+
 def new_material(skin='HUMAN', condition='CLEAN', name=None, polypaint=False):
     label = dict((k, n) for k, n, _s in SKINS).get(skin, skin)
-    mat = bpy.data.materials.new(name or 'Creature ' + label)
-    build(mat)
+    try:
+        mat = _template().copy()
+        mat.name = name or 'Creature ' + label
+    except (RuntimeError, ReferenceError, AttributeError):
+        mat = bpy.data.materials.new(name or 'Creature ' + label)
+        build(mat)
     st = getattr(mat, KEY)
     _SYNCING[0] = True
     try:

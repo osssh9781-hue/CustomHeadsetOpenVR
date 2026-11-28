@@ -1227,10 +1227,32 @@ def active_mech(context):
     return mat if is_mech(mat) else None
 
 
+TEMPLATE = '.MCH Mech Template'
+
+
+def _template():
+    """0.24.366 (profiling: ~1.8 s per Apply, all of it ``build`` - Blender updates the whole node tree on every
+    nodes.new / links.new, so a big tree costs more per node) the tree is built once into a hidden material and every
+    new Mech Shader is a copy of it (one call in C).  The same tree: ``build`` on a fresh material, its settings the
+    defaults (``apply_preset`` / ``sync`` set them after).  Made again when the layout changes (VERSION)."""
+    tpl = bpy.data.materials.get(TEMPLATE)
+    if tpl is not None and (tpl.get('mch_mech', 0) != VERSION or not is_mech(tpl)):
+        bpy.data.materials.remove(tpl)
+        tpl = None
+    if tpl is None:
+        tpl = bpy.data.materials.new(TEMPLATE)
+        build(tpl)
+    return tpl
+
+
 def new_material(preset='STEEL', name=None):
     label = dict((k, n) for k, n, _s in PRESETS).get(preset, preset)
-    mat = bpy.data.materials.new(name or 'Mech ' + label)
-    build(mat)
+    try:
+        mat = _template().copy()
+        mat.name = name or 'Mech ' + label
+    except (RuntimeError, ReferenceError, AttributeError):
+        mat = bpy.data.materials.new(name or 'Mech ' + label)
+        build(mat)
     apply_preset(mat, preset)
     return mat
 
