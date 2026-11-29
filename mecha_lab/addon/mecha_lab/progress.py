@@ -45,8 +45,8 @@ def start(context, title, gen, done=None):
 
 class busy:
     """0.24.366 (UI review: a 5-8 s High Poly cut / a Quad Remesh showed nothing while it ran) a job that cannot report
-    steps: the card says "Working ..." (no percent) and is drawn once before the work starts, the cursor is the wait
-    cursor; both go when it ends.  Does nothing in the background or inside a job that already shows the card."""
+    steps: the card says "Working ..." (no percent), the cursor is the wait cursor; both go when it ends (0.24.370: the
+    card is no longer forced onto the screen before the work - that whole-window draw cost time).  Does nothing in the background or inside a job that already shows the card."""
 
     def __init__(self, context, title):
         self.context, self.title, self.on = context, title, False
@@ -61,11 +61,9 @@ class busy:
             win.cursor_set('WAIT')
         except (AttributeError, TypeError, RuntimeError):
             pass
+        # 0.24.370 (user: "속도가 좀 느려진 것 같아") no forced window draw before the work any more: it drew the whole
+        # scene once more (0.3 s measured on a 40k-face part, more on a heavy scene) - the wait cursor shows it is busy
         _redraw()
-        try:                                     # (the card on screen before the work blocks the window)
-            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
-        except (RuntimeError, AttributeError):
-            pass
         return self
 
     def __exit__(self, *exc):
