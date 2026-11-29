@@ -185,6 +185,102 @@ check(f'Hand Assist off: the take as acted ({off * 1000:.2f} mm from it)', off <
 bpy.ops.mch.perform_layer(name='hand.L_ik', action='DELETE')
 check('a layer deleted (its copies too, when it is a source)', 'hips' not in [x['name'] for x in pf.layers(arm)])
 
+# 0.24.369 Foot Assist (user: "발목도 한번 잡아볼래?"): a step pulled too far down / up - the knee never snaps, the
+# thigh does not roll, the foot flat on the ground and its toe dipping when lifted, the ankle not twisted
+for x in list(pf.layers(arm)):
+    pf.drop_layer(arm, x['name'])
+lbf = pf.limb_of(arm, 'foot.L_ik')
+fl = pf.rest_point(arm, 'foot.L_ik')
+legr = lbf['a'] + lbf['b']
+steps = [(1 + i, fl[0], fl[1] - 0.35 * legr * math.cos(2 * math.pi * i / 32),
+          fl[2] - 0.15 * legr + 0.35 * legr * max(0.0, math.sin(2 * math.pi * i / 32))) for i in range(32)]
+pf.put_layer(arm, pf.new_layer('foot.L_ik', 'MOVE', steps, smooth=0.1, plant=True))
+pf.build(C, arm, 1, 32, 6)
+rr_th = arm.data.bones['hips'].matrix_local.inverted() @ arm.data.bones['thigh.L'].matrix_local if \
+    arm.data.bones['thigh.L'].parent and arm.data.bones['thigh.L'].parent.name == 'hips' else None
+tw_th, tw_ank, flat, dip, stretch = 0.0, 0.0, 0.0, 0.0, 0.0
+zs = []
+for f in range(1, 33):
+    S.frame_set(f)
+    C.view_layer.update()
+    pb = arm.pose.bones
+    zs.append(pb['foot.L_ik'].head.z)
+for f in range(1, 33):
+    S.frame_set(f)
+    C.view_layer.update()
+    pb = arm.pose.bones
+    par = pb['thigh.L'].parent
+    rest = par.bone.matrix_local.inverted() @ pb['thigh.L'].bone.matrix_local
+    q = (rest.inverted() @ (par.matrix.inverted() @ pb['thigh.L'].matrix)).to_quaternion()
+    tw_th = max(tw_th, abs(math.degrees(q.to_swing_twist('Y')[1])))
+    shin = lbf['lower']
+    rest2 = pb[shin].bone.matrix_local.inverted() @ pb['foot.L'].bone.matrix_local
+    q2 = (rest2.inverted() @ (pb[shin].matrix.inverted() @ pb['foot.L'].matrix)).to_quaternion()
+    stretch = max(stretch, (pb['foot.L_ik'].head - pb[lbf['upper']].head).length / legr)
+    fy = (pb['foot.L'].tail - pb['foot.L'].head).normalized()
+    fy0 = (arm.data.bones['foot.L'].tail_local - arm.data.bones['foot.L'].head_local).normalized()
+    pitch = math.degrees(math.asin(max(-1, min(1, fy.z)))) - math.degrees(math.asin(max(-1, min(1, fy0.z))))
+    if zs[f - 1] < min(zs) + 1e-4:
+        flat = max(flat, abs(pitch))
+    else:
+        dip = min(dip, pitch)
+check(f'Foot Assist: the foot where it was put (planted), the thigh rolls at most {tw_th:.0f} deg, the foot flat on '
+      f'the ground (pitch {flat:.1f} deg) and its toe dipping when lifted (to {dip:.0f} deg)',
+      tw_th < 20 and flat < 1.0 and -30 < dip < -5)
+pf.drop_layer(arm, 'foot.L_ik')
+
+# 0.24.369 Grip (user: "손가락 쪽 뼈는 내가 한 번에 웅크렸다 폈다 할 수 있게"): a rig with fingers - the hand's fingers
+# curl together, recorded as one value
+fresh(); S = C.scene
+S.cursor.location = (0, 0, 0)
+S.mch_bodykit_new.height = 1.8
+bpy.ops.mch.bodywhole_add()
+kb, kr = bw.pair(C.active_object)
+dg = C.evaluated_depsgraph_get()
+me = bpy.data.meshes.new_from_object(kb.evaluated_get(dg), preserve_all_data_layers=False, depsgraph=dg)
+body = bpy.data.objects.new('Hero', me); S.collection.objects.link(body)
+bpy.data.objects.remove(kb); bpy.data.objects.remove(kr)
+for o in list(C.selected_objects):
+    o.select_set(False)
+body.select_set(True); C.view_layer.objects.active = body
+S.mch_rig.kind, S.mch_rig.fingers, S.mch_rig.face = 'BODY', True, False
+bpy.ops.mch.rig_make()
+arm = C.active_object
+fL = pf.fingers_of(arm, 'L')
+tips0 = {n: arm.pose.bones[n].tail.copy() for n in fL}
+tipn = {}
+for n in fL:
+    ch = [b for b in arm.data.bones if b.name.startswith(n.split('.')[0] + '.') and b.name.endswith('.L')]
+    tipn[n] = sorted(ch, key=lambda b: b.name)[-1].name
+end0 = {n: arm.pose.bones[tipn[n]].tail.copy() for n in fL}
+S.mch_perform.grip_l = 1.0
+C.view_layer.update()
+palm = {n: (arm.data.bones[n].matrix_local.to_3x3() @ Vector((0, 0, 1))).normalized() for n in fL}
+moved = {n: (arm.pose.bones[tipn[n]].tail - end0[n]) for n in fL}
+toward = sum(1 for n in fL if moved[n].dot(palm[n]) > 0.0)
+check(f'Grip: {len(fL)} fingers on the left hand; Left Fingers 1 curls them all toward the palm ({toward} of {len(fL)}), '
+      f'the right hand untouched', len(fL) >= 4 and toward == len(fL)
+      and all(abs(arm.pose.bones[n].rotation_quaternion.angle) < 1e-6 for n in pf.fingers_of(arm, 'R')))
+S.mch_perform.grip_l = 0.0
+pf.put_layer(arm, pf.new_layer('grip.L', 'GRIP', [(1 + i, 0.5 - 0.5 * math.cos(2 * math.pi * i / 16), 0, 0)
+                                                for i in range(16)], smooth=0.0))
+pf.build(C, arm, 1, 16, 0)
+angs = []
+for f in (1, 5, 9, 13):
+    S.frame_set(f)
+    C.view_layer.update()
+    angs.append(round(math.degrees(arm.pose.bones[[n for n in fL if 'thumb' not in n][0]].rotation_quaternion.angle)))
+check(f'Grip take: open - half - fist - half over the loop (first joint {angs} deg)',
+      angs[0] < 5 and 35 < angs[1] < 50 and angs[2] > 75 and 35 < angs[3] < 50)
+st = S.mch_perform
+st.active, st.copy_phase, st.start, st.end, st.blend = 'grip.L', 0.5, 1, 16, 0
+r = bpy.ops.mch.perform_copy()
+S.frame_set(1)
+C.view_layer.update()
+aR = math.degrees(arm.pose.bones[[n for n in pf.fingers_of(arm, 'R') if 'thumb' not in n][0]].rotation_quaternion.angle)
+check(f'Copy a grip: the right hand\'s fingers half a loop later (a fist at frame 1: {aR:.0f} deg)', r == {'FINISHED'}
+      and aR > 75)
+
 # a guide rig with 8 legs (a spider): one leg acted, Copy to All Legs - neighbours alternate
 from mecha_lab import rigging as rg
 fresh(); S = C.scene

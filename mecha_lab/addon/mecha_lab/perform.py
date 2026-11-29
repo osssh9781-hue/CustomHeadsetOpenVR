@@ -225,6 +225,8 @@ def leg_length(arm, bone):
 
 
 def _depth(arm, name):
+    if name.startswith('grip.'):
+        return 99
     b = arm.data.bones.get(name)
     d = 0
     while b is not None and b.parent is not None:
@@ -241,9 +243,9 @@ def values_of(arm, start, end, blend):
     for x in ls:
         if x.get('mute') or x.get('src'):
             continue
-        if x['bone'] not in arm.pose.bones:
+        if x['bone'] not in arm.pose.bones and x.get('mode') != 'GRIP':
             continue
-        v = processed(x, start, end, blend, leg_length(arm, x['bone']))
+        v = processed(x, start, end, blend, leg_length(arm, x['bone']) if x['bone'] in arm.pose.bones else 1.0)
         if v is not None:
             out[x['name']] = (x, v)
     for x in ls:
@@ -301,12 +303,16 @@ def build(context, arm, start, end, blend):
         act = bpy.data.actions.get(name) or bpy.data.actions.new(name)
         arm.animation_data.action = act
     bones = {x['bone'] for x, _v in vals.values()}
-    hands = [(x, v, limb_of(arm, x['bone'])) for x, v in vals.values()
-             if x.get('mode', 'MOVE') == 'MOVE' and x.get('assist', True) and is_hand(x['bone'])]
+    hands = [(x, v, limb_of(arm, x['bone'])) for x, v in vals.values()          # (0.24.369 feet too)
+             if x.get('mode', 'MOVE') == 'MOVE' and x.get('assist', True)
+             and (is_hand(x['bone']) or is_foot(x['bone']))]
     hands = [(x, v, lb) for x, v, lb in hands if lb is not None]
     bones |= {lb['pole'] for _x, _v, lb in hands if lb['pole']}
-    bones |= {arm.pose.bones[lb['upper']].parent.name for _x, _v, lb in hands      # (0.24.368 the shoulder lift)
-              if arm.pose.bones[lb['upper']].parent is not None and arm.pose.bones[lb['upper']].parent.parent is not None
+    grips = [(x, v) for x, v in vals.values() if x.get('mode') == 'GRIP']
+    for x, _v in grips:                                                          # (0.24.369 the fingers)
+        bones |= set(fingers_of(arm, x['bone'][-1]))
+    bones |= {arm.pose.bones[lb['upper']].parent.name for x_, _v, lb in hands      # (0.24.368 the shoulder lift)
+              if is_hand(x_['bone']) and arm.pose.bones[lb['upper']].parent is not None and arm.pose.bones[lb['upper']].parent.parent is not None
               and arm.pose.bones[lb['upper']].parent.name not in {x['bone'] for x, _v in vals.values()}}
     _clear_bones(arm, act, bones)
     S = context.scene
@@ -318,6 +324,9 @@ def build(context, arm, start, end, blend):
             f = int(start) + i
             S.frame_set(f)
             for x, v in order:
+                if x.get('mode') == 'GRIP':
+                    set_grip(arm, x['bone'][-1], float(v[i][0]), key=f)
+                    continue
                 pb = arm.pose.bones[x['bone']]
                 mode = x.get('mode', 'MOVE')
                 _pose_set(arm, pb, mode, v[i])
@@ -332,6 +341,9 @@ def build(context, arm, start, end, blend):
         # (the loop's frame after the end = its start: Cycles then repeats every L frames, not L - 1)
         S.frame_set(int(end) + 1)
         for x, v in order:
+            if x.get('mode') == 'GRIP':
+                set_grip(arm, x['bone'][-1], float(v[0][0]), key=int(end) + 1)
+                continue
             pb = arm.pose.bones[x['bone']]
             mode = x.get('mode', 'MOVE')
             _pose_set(arm, pb, mode, assisted[x['bone']]['W'][0] if x['bone'] in assisted else v[0])
@@ -345,6 +357,40 @@ def build(context, arm, start, end, blend):
     _cycles(arm, act, bones)
     S.frame_start, S.frame_end = int(start), int(end)
     return act, len(vals)
+
+
+TOE_DOWN = 25.0            # Foot Assist: the most a lifted foot's toe dips (degrees)
+TOE_LIFT = 0.12            # ... at this lift (share of the leg's length) and above
+GRIP_MAX = 85.0            # Grip: a finger's first joint turned this far at a full fist (the others follow it)
+GRIP_THUMB = 0.55          # ... the thumb by this share
+
+
+def is_foot(name):
+    n = name.lower()
+    return n.endswith('_ik') and ('foot' in n or 'leg' in n or 'paw' in n) and not is_hand(name)
+
+
+def fingers_of(arm, side):
+    """The fingers' first bones of one hand (``side`` 'L' / 'R'): a Body rig's ``<finger>.01.<side>`` on the hand."""
+    out = []
+    for b in arm.data.bones:
+        n = b.name
+        if n.endswith(f'.01.{side}') and b.parent is not None and b.parent.name.startswith('hand'):
+            out.append(n)
+    return out
+
+
+def set_grip(arm, side, value, key=None):
+    """0.24.369 (user: "손가락 쪽 뼈는 내가 한 번에 웅크렸다 폈다 할 수 있게") every finger of one hand curled
+    together: ``value`` 1 a fist, 0 as modelled, below 0 spread open; the first joint turns (the others copy it), the
+    thumb less.  ``key``: a frame to key it on."""
+    for n in fingers_of(arm, side):
+        pb = arm.pose.bones[n]
+        k = GRIP_THUMB if 'thumb' in n.lower() else 1.0
+        pb.rotation_mode = 'QUATERNION'
+        pb.rotation_quaternion = Quaternion(Vector((1, 0, 0)), math.radians(GRIP_MAX) * k * float(value))   # (+X: toward the palm - the bone's Z, measured)
+        if key is not None:
+            pb.keyframe_insert('rotation_quaternion', frame=key, group=pb.name)
 
 
 def is_hand(name):
@@ -414,7 +460,10 @@ def _hand_assist(context, arm, hands, start, L):
     for x, v, lb in hands:
         a, b = lb['a'], lb['b']
         Sx = sh[x['bone']]
-        W = np.array([_soft_reach(Sx[i], _off_head(Sx[i], np.asarray(v[i], float)), a, b) for i in range(L)])
+        hand_ = is_hand(x['bone'])
+        # (a foot stays where it was put - planted on the ground; only a hand is eased short of its reach)
+        W = np.array([_soft_reach(Sx[i], _off_head(Sx[i], np.asarray(v[i], float)), a, b) if hand_ else
+                      np.asarray(v[i], float) for i in range(L)])
         # 0.24.368 (user: "꽈배기처럼 꼬였는데 이것도 리밋을 둬야") the elbow put where the upper arm only SWINGS from
         # its rest pose (no roll about itself: the shoulder's skin does not wring) - searched round the circle the
         # elbow can be on; the pole set the IK's own pole offset off it (measured at rest)
@@ -469,7 +518,13 @@ def _hand_assist(context, arm, hands, start, L):
             last_ed = best_ed
             pole_dir = Matrix.Rotation(-delta, 3, u) @ best_ed
             P[i] = np.array((Sv + Wv) * 0.5 + pole_dir * (a + b) * 0.6)
-        out[x['bone']] = dict(W=W, P=P, D=None, lb=lb)
+        A = None
+        if not hand_:                                 # 0.24.369 a lifted foot's toe dips (by its height), flat down
+            hgt = (W[:, 2] - W[:, 2].min()) / max(a + b, 1e-9)
+            t_ = np.clip(hgt / TOE_LIFT, 0.0, 1.0)
+            A = _smooth((t_ * t_ * (3 - 2 * t_) * TOE_DOWN)[:, None].repeat(3, 1), 1.5)[:, 0]
+            A[hgt < 1e-4] = 0.0                       # (on the ground: flat, whatever the smoothing brought)
+        out[x['bone']] = dict(W=W, P=P, D=None, lb=lb, A=A, hand=hand_)
     # 1. the eased point and the elbow's pole keyed; 2. the forearm read as the IK makes it, the hand turned along
     for i in range(L):
         S.frame_set(start + i)
@@ -539,6 +594,8 @@ def _shrug(context, arm, hands, start, L):
     own = {x['bone'] for x, _v, _lb in hands}
     jobs = []
     for x, v, lb in hands:
+        if not is_hand(x['bone']):
+            continue
         up_b = arm.pose.bones[lb['upper']]
         shb = up_b.parent
         if shb is None or shb.name in own or shb.parent is None:
@@ -585,6 +642,22 @@ def _key_assist(context, arm, bname, a_, i, frame, place=True, turn=True):
             pp.keyframe_insert('location', frame=frame, group=pp.name)
         _pose_set(arm, pb, 'MOVE', a_['W'][i])
         pb.keyframe_insert('location', frame=frame, group=pb.name)
+    if turn and not a_.get('hand', True) and a_.get('A') is not None:
+        # 0.24.369 the foot: its rest turn (flat, pointing as it did - no twist off the knee), the toe dipped by the
+        # lift, about the foot's own side axis
+        rest = pb.bone.matrix_local.to_3x3()
+        side_ax = (rest @ Vector((1, 0, 0))).normalized()
+        y = (rest @ Vector((0, 1, 0)))
+        sgn = -1.0 if (Matrix.Rotation(0.1, 3, side_ax) @ y).z > y.z else 1.0     # (whichever way dips the toe)
+        R = Matrix.Rotation(math.radians(float(a_['A'][i])) * sgn, 3, side_ax)
+        M = (R @ rest).to_4x4()
+        M.translation = Vector(a_['W'][i])
+        pb.rotation_mode = 'QUATERNION'
+        pb.rotation_quaternion = arm.convert_space(pose_bone=pb, matrix=M, from_space='POSE',
+                                                   to_space='LOCAL').to_quaternion()
+        pb.keyframe_insert('rotation_quaternion', frame=frame, group=pb.name)
+        context.view_layer.update()
+        return
     if not turn or a_.get('D') is None:
         context.view_layer.update()
         return
@@ -671,7 +744,9 @@ class MCH_PG_Perform(bpy.types.PropertyGroup):
                              description='How fast the timeline plays while you act (slower: easier to be exact)')
     mode: EnumProperty(name='Mode', default='MOVE', items=[
         ('MOVE', 'Move', 'The control goes where the pointer is (feet, hands, hips)'),
-        ('AIM', 'Aim', 'The bone turns to point at the pointer (a tail, the head, the spine)')])
+        ('AIM', 'Aim', 'The bone turns to point at the pointer (a tail, the head, the spine)'),
+        ('GRIP', 'Grip', 'The fingers of the selected hand curl together: drag down - a fist, up - open (pick the '
+                         'hand or one of its fingers)')])
     plane: EnumProperty(name='Plane', default='VIEW', items=[
         ('VIEW', 'View', 'On a plane facing the view, through the control'),
         ('SIDE', 'Side', 'On the side plane (forward / up) through the control - a foot lifting and stepping'),
@@ -687,6 +762,25 @@ class MCH_PG_Perform(bpy.types.PropertyGroup):
                                           'leg)')
     copy_mirror: BoolProperty(name='Mirror', default=True, description='The copy mirrored left <-> right')
     active: StringProperty(name='Layer', description='The layer the Speed / Offset / Amount / Smooth below change')
+    grip_l: FloatProperty(name='Left Fingers', default=0.0, min=-0.3, max=1.0, update=lambda self, c: _grip_now(c, 'L'),
+                          description='Curl all the left hand\'s fingers now (1 a fist, 0 as modelled, below 0 open)')
+    grip_r: FloatProperty(name='Right Fingers', default=0.0, min=-0.3, max=1.0, update=lambda self, c: _grip_now(c, 'R'),
+                          description='Curl all the right hand\'s fingers now (1 a fist, 0 as modelled, below 0 open)')
+
+
+def _grip_now(context, side):
+    arm = _rig(context)
+    st = settings(context)
+    if arm is not None and st is not None:
+        set_grip(arm, side, st.grip_l if side == 'L' else st.grip_r)
+
+
+def side_of(name):
+    """'L' / 'R' from a bone name (``hand.L_ik``, ``index.02.R`` ...), or ''."""
+    for sd in ('L', 'R'):
+        if name.endswith(f'.{sd}') or name.endswith(f'.{sd}_ik') or f'.{sd}.' in name:
+            return sd
+    return ''
 
 
 def settings(context):
@@ -732,7 +826,7 @@ def _draw_path(op, context):
     try:
         import gpu
         from gpu_extras.batch import batch_for_shader
-        if len(op.pts) < 2:
+        if len(op.pts) < 2 or op.mode == 'GRIP':
             return
         M = op.arm.matrix_world
         pts = [tuple(M @ Vector(p[1:])) for p in op.pts]
@@ -764,6 +858,13 @@ class MCH_OT_perform_record(bpy.types.Operator):
         self.arm = _rig(context)
         pb = _control(context, self.arm)
         self.bone, self.mode = pb.name, st.mode
+        self.y0 = None
+        if self.mode == 'GRIP':                       # 0.24.369 the hand's fingers, one value
+            sd = side_of(pb.name)
+            if not sd or not fingers_of(self.arm, sd):
+                self.report({'WARNING'}, 'Grip: pick a hand (or one of its fingers) that has finger bones')
+                return {'CANCELLED'}
+            self.bone = f'grip.{sd}'
         self.start, self.end = int(st.start), max(int(st.start) + 1, int(st.end))
         self.pts, self.down = [], False
         self.region = context.region
@@ -776,6 +877,7 @@ class MCH_OT_perform_record(bpy.types.Operator):
             save_layers(self.arm, [x for x in layers(self.arm) if x['name'] != self.bone])
         if layers(self.arm):
             build(context, self.arm, self.start, self.end, st.blend)
+        self.pb_name = pb.name
         self.keep_loc = tuple(pb.location)
         self.keep_rot = (pb.rotation_mode, tuple(pb.rotation_quaternion))
         S.frame_set(self.start)
@@ -831,6 +933,15 @@ class MCH_OT_perform_record(bpy.types.Operator):
         return {'RUNNING_MODAL'} if event.type in {'LEFTMOUSE', 'MOUSEMOVE'} else {'PASS_THROUGH'}
 
     def _sample(self, context, event):
+        if self.mode == 'GRIP':                       # (down: a fist, up: open; a quarter of the view's height)
+            y = event.mouse_region_y
+            if self.y0 is None:
+                self.y0 = y
+            val = max(-0.3, min(1.0, (self.y0 - y) / max(1.0, self.region.height * 0.25)))
+            f = self.start + (time.perf_counter() - self.t0) / self.step
+            self.pts.append([f, val, 0.0, 0.0])
+            set_grip(self.arm, self.bone[-1], val)
+            return
         p = self._point(context, event)
         if p is None:
             return
@@ -929,8 +1040,8 @@ class MCH_OT_perform_copy(bpy.types.Operator):
     def poll(cls, context):
         arm = _rig(context)
         st = settings(context)
-        return arm is not None and st is not None and st.copy_to in arm.pose.bones and \
-            any(x['name'] == st.active for x in layers(arm))
+        return arm is not None and st is not None and any(
+            x['name'] == st.active and (st.copy_to in arm.pose.bones or x.get('mode') == 'GRIP') for x in layers(arm))
 
     def execute(self, context):
         arm = _rig(context)
@@ -938,6 +1049,14 @@ class MCH_OT_perform_copy(bpy.types.Operator):
         src = next(x for x in layers(arm) if x['name'] == st.active)
         if src.get('src'):
             src = next((x for x in layers(arm) if x['name'] == src['src'].get('from')), src)
+        if src.get('mode') == 'GRIP':                 # (a grip: the other hand's fingers, Phase later)
+            other = 'R' if src['bone'].endswith('L') else 'L'
+            L_ = max(1, int(st.end) - int(st.start) + 1)
+            sm = [[st.start + ((q[0] - st.start + st.copy_phase * L_) % L_), q[1], q[2], q[3]] for q in src['samples']]
+            put_layer(arm, new_layer(f'grip.{other}', 'GRIP', sm, smooth=src.get('smooth', 0.3)))
+            build(context, arm, st.start, st.end, st.blend)
+            self.report({'INFO'}, f'Perform: grip.{other} copies {src["name"]}')
+            return {'FINISHED'}
         layer = new_layer(st.copy_to, src.get('mode', 'MOVE'), [])
         layer['src'] = {'from': src['name'], 'phase': float(st.copy_phase), 'mirror': bool(st.copy_mirror)}
         layer['plant'] = bool(src.get('plant'))
@@ -1032,11 +1151,16 @@ def draw(layout, context):
     r = box.row(align=True)
     r.prop(st, 'plane', text='')
     r.prop(st, 'rec_speed', slider=True)
+    if fingers_of(arm, 'L') or fingers_of(arm, 'R'):      # 0.24.369 all the fingers of a hand at once
+        r = box.row(align=True)
+        r.prop(st, 'grip_l', slider=True)
+        r.prop(st, 'grip_r', slider=True)
     pb = _control(context, arm) if context.mode == 'POSE' else None
     r = box.row(align=True)
     r.scale_y = 1.3
-    r.operator('mch.perform_record', text=f'Record {pb.name}' if pb else 'Record (Pose Mode: pick a control)',
-               icon='REC')
+    rec = (f'Record Grip ({side_of(pb.name) or "?"} hand)' if pb and st.mode == 'GRIP' else
+           f'Record {pb.name}' if pb else 'Record (Pose Mode: pick a control)')
+    r.operator('mch.perform_record', text=rec, icon='REC')
     r.prop(st, 'plant', toggle=True)
     ls = layers(arm)
     if not ls:
@@ -1063,9 +1187,10 @@ def draw(layout, context):
             for v in vals:
                 op = rr.operator('mch.perform_layer', text=f'{v:g}')
                 op.name, op.action, op.key, op.value = cur['name'], 'SET', key, v
-    if cur is not None and is_hand(cur['bone']):       # 0.24.367 Hand Assist
+    if cur is not None and (is_hand(cur['bone']) or is_foot(cur['bone'])):       # 0.24.367 / 0.24.369 Assist
         on = cur.get('assist', True)
-        op = box.operator('mch.perform_layer', text='Hand Assist: ' + ('On' if on else 'Off'), depress=on,
+        op = box.operator('mch.perform_layer', text=('Hand' if is_hand(cur['bone']) else 'Foot') + ' Assist: ' +
+                          ('On' if on else 'Off'), depress=on,
                           icon='VIEW_PAN')
         op.name, op.action, op.key, op.value = cur['name'], 'SET', 'assist', 0.0 if on else 1.0
     r = box.row(align=True)
