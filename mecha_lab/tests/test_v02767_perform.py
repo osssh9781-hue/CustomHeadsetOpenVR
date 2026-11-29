@@ -116,6 +116,37 @@ check('layers apart: the hips\' Speed changed, the left foot\'s keys the same',
       (at(9, 'foot.L_ik') - foot_before).length < 1e-6 and
       [x for x in pf.layers(arm) if x['name'] == 'hips'][0]['speed'] == 2.0)
 bpy.ops.mch.perform_layer(name='hips', action='DELETE')
+
+# Hand Assist: a hand's take pulled too far - eased short of the stretch, the elbow down, the hand along the forearm
+lb = pf.limb_of(arm, 'hand.L_ik')
+hl = pf.rest_point(arm, 'hand.L_ik')
+reach = lb['a'] + lb['b']
+pts = [(1 + i, hl[0] + 0.9 * reach * math.cos(2 * math.pi * i / 32), hl[1] - 0.3 * reach,
+        hl[2] + 0.9 * reach * math.sin(2 * math.pi * i / 32)) for i in range(32)]
+pf.put_layer(arm, pf.new_layer('hand.L_ik', 'MOVE', pts, smooth=0.0))
+pf.build(C, arm, 1, 32, 6)
+worst_reach, worst_dir, flips = 0.0, 0.0, 0
+for f in range(1, 33, 3):
+    S.frame_set(f)
+    C.view_layer.update()
+    pb = arm.pose.bones
+    sh, el, wr = pb['upper_arm.L'].head, pb['forearm.L'].head, pb['forearm.L'].tail
+    worst_reach = max(worst_reach, (pb['hand.L_ik'].head - sh).length / reach)
+    hand_y = (pb['hand.L'].tail - pb['hand.L'].head).normalized()
+    worst_dir = max(worst_dir, math.degrees(hand_y.angle((wr - el).normalized())))
+    mid = (sh + wr) * 0.5
+    flips += el.z > mid.z + 0.02
+check(f'Hand Assist: never past the stretch (largest {worst_reach:.2f} of the reach), the hand along the forearm '
+      f'(largest {worst_dir:.0f} deg, the trail included), the elbow below the arm\'s line ({flips} frames above), the '
+      f'pole keyed', worst_reach < 0.985 and worst_dir < 40 and flips == 0
+      and any(fc.data_path.startswith('pose.bones["forearm.L_pole"]') for fc in pf._fcurves(arm, arm.animation_data.action)))
+bpy.ops.mch.perform_layer(name='hand.L_ik', action='SET', key='assist', value=0.0)
+S.frame_set(9)
+C.view_layer.update()
+want = Vector(pf.processed([x for x in pf.layers(arm) if x['name'] == 'hand.L_ik'][0], 1, 32, 6)[8])
+off = (arm.pose.bones['hand.L_ik'].head - want).length
+check(f'Hand Assist off: the take as acted ({off * 1000:.2f} mm from it)', off < 1e-3)
+bpy.ops.mch.perform_layer(name='hand.L_ik', action='DELETE')
 check('a layer deleted (its copies too, when it is a source)', 'hips' not in [x['name'] for x in pf.layers(arm)])
 
 # a guide rig with 8 legs (a spider): one leg acted, Copy to All Legs - neighbours alternate

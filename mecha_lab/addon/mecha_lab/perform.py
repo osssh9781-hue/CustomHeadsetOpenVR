@@ -301,6 +301,10 @@ def build(context, arm, start, end, blend):
         act = bpy.data.actions.get(name) or bpy.data.actions.new(name)
         arm.animation_data.action = act
     bones = {x['bone'] for x, _v in vals.values()}
+    hands = [(x, v, limb_of(arm, x['bone'])) for x, v in vals.values()
+             if x.get('mode', 'MOVE') == 'MOVE' and x.get('assist', True) and is_hand(x['bone'])]
+    hands = [(x, v, lb) for x, v, lb in hands if lb is not None]
+    bones |= {lb['pole'] for _x, _v, lb in hands if lb['pole']}
     _clear_bones(arm, act, bones)
     S = context.scene
     keep = S.frame_current
@@ -319,20 +323,146 @@ def build(context, arm, start, end, blend):
                 else:
                     pb.keyframe_insert('rotation_quaternion', frame=f, group=pb.name)
                 context.view_layer.update()
+        assisted = {}
+        if hands:
+            assisted = _hand_assist(context, arm, hands, int(start), L)
         # (the loop's frame after the end = its start: Cycles then repeats every L frames, not L - 1)
         S.frame_set(int(end) + 1)
         for x, v in order:
             pb = arm.pose.bones[x['bone']]
             mode = x.get('mode', 'MOVE')
-            _pose_set(arm, pb, mode, v[0])
+            _pose_set(arm, pb, mode, assisted[x['bone']]['W'][0] if x['bone'] in assisted else v[0])
             pb.keyframe_insert('location' if mode == 'MOVE' else 'rotation_quaternion', frame=int(end) + 1,
                                group=pb.name)
             context.view_layer.update()
+        for b, a in assisted.items():
+            _key_assist(context, arm, b, a, 0, int(end) + 1)
     finally:
         S.frame_set(keep)
     _cycles(arm, act, bones)
     S.frame_start, S.frame_end = int(start), int(end)
     return act, len(vals)
+
+
+def is_hand(name):
+    n = name.lower()
+    return n.endswith('_ik') and ('hand' in n or 'wrist' in n or 'claw' in n)
+
+
+def limb_of(arm, ctrl):
+    """The arm an IK control drives: {lower, upper, pole, end, a, b} (bone names, the two lengths), or None."""
+    for pb in arm.pose.bones:
+        for c in pb.constraints:
+            if c.type == 'IK' and c.subtarget == ctrl and pb.parent is not None:
+                end = ctrl[:-3] if ctrl.endswith('_ik') else ''
+                return dict(lower=pb.name, upper=pb.parent.name, pole=c.pole_subtarget or '',
+                            end=end if end in arm.pose.bones else '', a=pb.parent.length, b=pb.length)
+    return None
+
+
+REACH_SOFT = 0.85          # Hand Assist: past this share of the arm's full reach the hand eases to a stop
+REACH_MAX = 0.98           # ... it never quite gets to the full stretch (the IK snapping straight)
+DRAG = 0.35                # ... how much the hand trails behind its own movement (follow-through)
+
+
+def _soft_reach(S_, W, a, b):
+    d = W - S_
+    n = float(np.linalg.norm(d))
+    full = (a + b) * REACH_MAX
+    k = REACH_SOFT * full
+    if n <= k or n < 1e-9:
+        return W
+    m = k + (full - k) * math.tanh((n - k) / max(full - k, 1e-9))
+    return S_ + d / n * m
+
+
+def _hand_assist(context, arm, hands, start, L):
+    """0.24.367 (user: "손이라고 지정해 놓은 곳은 좀 더 보정이 안 되나, IK로 움직이면 손이 좀 어색할 것 같은데") a hand's
+    take made to look like a hand moving: never stretched to the IK's snap (eased short of full reach), the elbow
+    kept pointing down / back / out (its pole keyed - no flips), the hand turned along the forearm and trailing a
+    little behind its own movement (follow-through), the turn smoothed round the loop.  Keys location (the eased
+    point), rotation and the pole; returns {control: arrays} for the loop's extra end frame."""
+    S = context.scene
+    out = {}
+    sh = {x['bone']: np.zeros((L, 3)) for x, _v, _lb in hands}
+    for i in range(L):
+        S.frame_set(start + i)
+        context.view_layer.update()
+        for x, _v, lb in hands:
+            sh[x['bone']][i] = np.array(arm.pose.bones[lb['upper']].head)
+    for x, v, lb in hands:
+        a, b = lb['a'], lb['b']
+        Sx = sh[x['bone']]
+        W = np.array([_soft_reach(Sx[i], np.asarray(v[i], float), a, b) for i in range(L)])
+        side = 1.0 if float(np.mean(Sx[:, 0])) >= 0 else -1.0
+        pref = np.array([0.35 * side, 0.35, -1.0])           # (elbow down, a little back and out)
+        P = np.zeros((L, 3))
+        for i in range(L):
+            u = W[i] - Sx[i]
+            dn = max(float(np.linalg.norm(u)), 1e-9)
+            u /= dn
+            pp = pref - u * float(pref @ u)
+            if np.linalg.norm(pp) < 1e-3:
+                alt = np.array([side, 0.5, 0.0])
+                pp = alt - u * float(alt @ u)
+            pp /= max(float(np.linalg.norm(pp)), 1e-9)
+            P[i] = 0.5 * (Sx[i] + W[i]) + pp * (a + b) * 0.6
+        out[x['bone']] = dict(W=W, P=P, D=None, lb=lb)
+    # 1. the eased point and the elbow's pole keyed; 2. the forearm read as the IK makes it, the hand turned along
+    for i in range(L):
+        S.frame_set(start + i)
+        context.view_layer.update()
+        for bname, a_ in out.items():
+            _key_assist(context, arm, bname, a_, i, start + i, turn=False)
+    for bname, a_ in out.items():
+        a_['F'] = np.zeros((L, 3))
+    for i in range(L):
+        S.frame_set(start + i)
+        context.view_layer.update()
+        for bname, a_ in out.items():
+            lo = arm.pose.bones[a_['lb']['lower']]
+            f = np.array(lo.tail - lo.head)
+            a_['F'][i] = f / max(float(np.linalg.norm(f)), 1e-9)
+    for bname, a_ in out.items():
+        W, D, b = a_['W'], a_['F'], a_['lb']['b']
+        vel = (np.roll(W, -1, 0) - np.roll(W, 1, 0)) * 0.5
+        sp = np.linalg.norm(vel, axis=1, keepdims=True)
+        lag = -vel / np.maximum(sp, 1e-9) * np.clip(sp / max(b * 0.25, 1e-9), 0, 1) * DRAG
+        D = D + lag
+        D = _smooth(D / np.maximum(np.linalg.norm(D, axis=1, keepdims=True), 1e-9), 1.5)
+        a_['D'] = D / np.maximum(np.linalg.norm(D, axis=1, keepdims=True), 1e-9)
+    for i in range(L):
+        S.frame_set(start + i)
+        context.view_layer.update()
+        for bname, a_ in out.items():
+            _key_assist(context, arm, bname, a_, i, start + i, place=False)
+    return out
+
+
+def _key_assist(context, arm, bname, a_, i, frame, place=True, turn=True):
+    pb = arm.pose.bones[bname]
+    lb = a_['lb']
+    if place:
+        if lb['pole'] and lb['pole'] in arm.pose.bones:
+            pp = arm.pose.bones[lb['pole']]
+            _pose_set(arm, pp, 'MOVE', a_['P'][i])
+            pp.keyframe_insert('location', frame=frame, group=pp.name)
+        _pose_set(arm, pb, 'MOVE', a_['W'][i])
+        pb.keyframe_insert('location', frame=frame, group=pb.name)
+    if not turn or a_.get('D') is None:
+        context.view_layer.update()
+        return
+    # the turn: the control's rest axis swung onto the forearm-and-trail direction (its twist kept)
+    rest = pb.bone.matrix_local.to_3x3()
+    y0 = (rest @ Vector((0, 1, 0))).normalized()
+    q = y0.rotation_difference(Vector(a_['D'][i]))
+    M = (q.to_matrix() @ rest).to_4x4()
+    M.translation = Vector(a_['W'][i])
+    pb.rotation_mode = 'QUATERNION'
+    pb.rotation_quaternion = arm.convert_space(pose_bone=pb, matrix=M, from_space='POSE',
+                                               to_space='LOCAL').to_quaternion()
+    pb.keyframe_insert('rotation_quaternion', frame=frame, group=pb.name)
+    context.view_layer.update()
 
 
 def _fcurves(arm, act):
@@ -630,8 +760,8 @@ class MCH_OT_perform_layer(bpy.types.Operator):
                         x['mute'] = not x.get('mute')
                     elif self.action == 'SET' and self.key in {'speed', 'offset', 'amount', 'smooth'}:
                         x[self.key] = float(self.value)
-                    elif self.action == 'SET' and self.key == 'plant':
-                        x['plant'] = bool(self.value)
+                    elif self.action == 'SET' and self.key in {'plant', 'assist'}:
+                        x[self.key] = bool(self.value)
             save_layers(arm, ls)
             st.active = self.name
             if self.action == 'SELECT':
@@ -786,6 +916,11 @@ def draw(layout, context):
             for v in vals:
                 op = rr.operator('mch.perform_layer', text=f'{v:g}')
                 op.name, op.action, op.key, op.value = cur['name'], 'SET', key, v
+    if cur is not None and is_hand(cur['bone']):       # 0.24.367 Hand Assist
+        on = cur.get('assist', True)
+        op = box.operator('mch.perform_layer', text='Hand Assist: ' + ('On' if on else 'Off'), depress=on,
+                          icon='VIEW_PAN')
+        op.name, op.action, op.key, op.value = cur['name'], 'SET', 'assist', 0.0 if on else 1.0
     r = box.row(align=True)
     r.prop_search(st, 'copy_to', arm.pose, 'bones', text='Copy To')
     r = box.row(align=True)
