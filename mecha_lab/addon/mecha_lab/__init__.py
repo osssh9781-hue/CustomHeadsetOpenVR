@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mecha Lab — Cut & Mechanical Modeling",
     "author": "OpenAI / ChatGPT, Claude Code",
-    "version": (0, 24, 370),
+    "version": (0, 24, 371),
     "blender": (4, 3, 0),
     "location": "MECHA LAB workspace tab / 3D View > Sidebar (N) > Mecha Lab",
     "description": "Cut, Split, Base Mesh, Boolean, Face Extract, Armor Sculpt, Molding, Cable, Hollow, curve arrays, Mirror",
@@ -2243,7 +2243,55 @@ def _reset_module_state():
     bottom_bar._label_handle = None
 
 
+def _module_files():
+    """(module, (mtime, size) of its file) for this add-on's loaded sub-modules."""
+    import sys
+    out = []
+    pre = __name__ + '.'
+    for k, m in list(sys.modules.items()):
+        if m is None or not k.startswith(pre):
+            continue
+        f = getattr(m, '__file__', None)
+        try:
+            st = os.stat(f)
+        except (TypeError, OSError):
+            continue
+        out.append((m, (st.st_mtime_ns, st.st_size)))
+    return out
+
+
+def _stamp_modules():
+    """Each loaded sub-module remembers its file as it was read (kept when already set)."""
+    for m, sig in _module_files():
+        if getattr(m, '_mch_file_sig', None) is None:
+            try:
+                m._mch_file_sig = sig
+            except (AttributeError, TypeError):
+                pass
+
+
+def _reload_changed():
+    """0.24.371 (user's screen: "Mecha CUT failed: ... region_cut has no attribute 'cache_scope'") the add-on turned
+    off and on again (an update, Reload Scripts) after its files changed on disk: Blender did not read the
+    sub-modules again - a new file next to an older one in memory.  Those whose file changed are read again."""
+    import importlib
+    n = 0
+    for m, sig in _module_files():
+        old = getattr(m, '_mch_file_sig', None)
+        if old is not None and old != sig:
+            try:
+                importlib.reload(m)
+                m._mch_file_sig = sig
+                n += 1
+            except Exception as ex:                   # noqa: BLE001  (never stop the register)
+                print('[Mecha Lab] reload failed:', m.__name__, ex)
+    if n:
+        print(f'[Mecha Lab] {n} changed module(s) read again')
+    return n
+
+
 def register():
+    _reload_changed()
     # B09: never fail with "already registered" because of leftovers from a
     # crashed unregister / reload / a second enabled copy of the add-on.
     addon_safety.purge_stale(__name__)
@@ -2253,6 +2301,7 @@ def register():
         from . import modal_guard
         modal_guard.install()                     # 0.24.349 a modal tool that hits an error ends cleanly
         progress.install_busy()                   # 0.24.366 the slow buttons show a Working card
+        _stamp_modules()                          # 0.24.371 (see _reload_changed)
     except Exception:
         # Roll back completely so a retry (or a disable/enable) starts clean
         # instead of leaving half the add-on registered.
@@ -2453,6 +2502,7 @@ def _unregister_steps():
 
 
 def unregister():
+    _stamp_modules()                              # 0.24.371 (the modules read since register: their files as read)
     try:
         from . import modal_guard
         modal_guard.uninstall()

@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.24.371 — 고침: "Mecha CUT failed: region_cut has no attribute 'cache_scope'" (2026-11-29)
+
+- (사용자 화면: 컷이 이 오류로 실패)
+- 원인: 애드온 파일이 디스크에서 바뀐 뒤 (업데이트 등) 애드온을 껐다 켜거나 Reload Scripts 를 하면, Blender 가 하위 모듈을 다시 읽지
+  않아 새 파일과 메모리의 예전 모듈이 섞였음 (여기서 똑같은 오류로 재현).
+- 이제 켤 때 파일이 바뀐 하위 모듈을 다시 읽음 (콘솔에 "changed module(s) read again").
+- 지금 오류가 난 Blender 는 **한 번 껐다 다시 켜면** 바로 해결됨.
+- 확인 (5.3, 백그라운드): 0.24.369 설치 -> 0.24.371 덮어 설치 -> 파일 바꾼 뒤 껐다 켜기 / Reload Scripts -> 39만 면 하이폴 컷 정상,
+  test_register 11/11, test_ui_draw 624/624, test_cut_geometry 93/93, test_v02758 6/6, test_v02759 8/8, test_v02767 23/23.
+  **Windows 에서 실제 업데이트로는 아직 확인 안 함.**
+
 ## 0.24.370 — 속도: Quad Remesh 구멍 검사, 임시 파일 누수, Working 카드 강제 그리기 제거 (2026-11-29)
 
 - (사용자: "쿼드랑 리토포가 느려졌어", "품질도 떨어졌어", "컷 속도도 느려졌어" + box.fbx)
