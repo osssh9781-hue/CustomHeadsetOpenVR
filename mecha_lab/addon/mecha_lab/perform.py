@@ -305,6 +305,9 @@ def build(context, arm, start, end, blend):
              if x.get('mode', 'MOVE') == 'MOVE' and x.get('assist', True) and is_hand(x['bone'])]
     hands = [(x, v, lb) for x, v, lb in hands if lb is not None]
     bones |= {lb['pole'] for _x, _v, lb in hands if lb['pole']}
+    bones |= {arm.pose.bones[lb['upper']].parent.name for _x, _v, lb in hands      # (0.24.368 the shoulder lift)
+              if arm.pose.bones[lb['upper']].parent is not None and arm.pose.bones[lb['upper']].parent.parent is not None
+              and arm.pose.bones[lb['upper']].parent.name not in {x['bone'] for x, _v in vals.values()}}
     _clear_bones(arm, act, bones)
     S = context.scene
     keep = S.frame_current
@@ -363,6 +366,19 @@ def limb_of(arm, ctrl):
 REACH_SOFT = 0.85          # Hand Assist: past this share of the arm's full reach the hand eases to a stop
 REACH_MAX = 0.98           # ... it never quite gets to the full stretch (the IK snapping straight)
 DRAG = 0.35                # ... how much the hand trails behind its own movement (follow-through)
+BEND_MAX = 35.0            # ... the most the hand bends off the forearm (degrees; it never twists against it)
+ELBOW_DOWN = 0.25          # ... how much the elbow leans down besides keeping its rest way
+
+
+def _signed_angle(v1, v2, axis):
+    """The angle (radians) turning ``v1`` onto ``v2`` round ``axis`` (both taken square to it)."""
+    a1 = v1 - axis * v1.dot(axis)
+    a2 = v2 - axis * v2.dot(axis)
+    if a1.length < 1e-12 or a2.length < 1e-12:
+        return 0.0
+    a1.normalize()
+    a2.normalize()
+    return math.atan2(axis.dot(a1.cross(a2)), max(-1.0, min(1.0, a1.dot(a2))))
 
 
 def _soft_reach(S_, W, a, b):
@@ -384,29 +400,75 @@ def _hand_assist(context, arm, hands, start, L):
     point), rotation and the pole; returns {control: arrays} for the loop's extra end frame."""
     S = context.scene
     out = {}
+    _shrug(context, arm, hands, start, L)
     sh = {x['bone']: np.zeros((L, 3)) for x, _v, _lb in hands}
+    shr = {x['bone']: [Matrix.Identity(3)] * L for x, _v, _lb in hands}     # (the shoulder's turn from rest)
     for i in range(L):
         S.frame_set(start + i)
         context.view_layer.update()
         for x, _v, lb in hands:
-            sh[x['bone']][i] = np.array(arm.pose.bones[lb['upper']].head)
+            up_b = arm.pose.bones[lb['upper']]
+            sh[x['bone']][i] = np.array(up_b.head)
+            if up_b.parent is not None:
+                shr[x['bone']][i] = up_b.parent.matrix.to_3x3() @ up_b.parent.bone.matrix_local.to_3x3().inverted()
     for x, v, lb in hands:
         a, b = lb['a'], lb['b']
         Sx = sh[x['bone']]
-        W = np.array([_soft_reach(Sx[i], np.asarray(v[i], float), a, b) for i in range(L)])
-        side = 1.0 if float(np.mean(Sx[:, 0])) >= 0 else -1.0
-        pref = np.array([0.35 * side, 0.35, -1.0])           # (elbow down, a little back and out)
+        W = np.array([_soft_reach(Sx[i], _off_head(Sx[i], np.asarray(v[i], float)), a, b) for i in range(L)])
+        # 0.24.368 (user: "꽈배기처럼 꼬였는데 이것도 리밋을 둬야") the elbow put where the upper arm only SWINGS from
+        # its rest pose (no roll about itself: the shoulder's skin does not wring) - searched round the circle the
+        # elbow can be on; the pole set the IK's own pole offset off it (measured at rest)
+        bones_ = arm.data.bones
+        S0 = Vector(bones_[lb['upper']].head_local)
+        E0 = Vector(bones_[lb['lower']].head_local)
+        W0 = Vector(bones_[lb['lower']].tail_local)
+        y0 = (E0 - S0).normalized()
+        n0 = (E0 - S0).cross(W0 - E0)
+        ax0 = (W0 - S0).normalized()
+        if lb['pole'] and lb['pole'] in bones_:
+            rd = Vector(bones_[lb['pole']].head_local) - (S0 + W0) * 0.5
+        else:
+            rd = n0.cross(ax0)
+        rd = (rd - ax0 * rd.dot(ax0)).normalized()
+        ed0 = (E0 - (S0 + ax0 * (E0 - S0).dot(ax0)))
+        straight0 = ed0.length < 1e-6 or n0.length < 1e-9
+        ed0 = ed0.normalized() if not straight0 else rd
+        n0 = n0.normalized() if n0.length > 1e-9 else ax0.orthogonal().normalized()
+        delta = _signed_angle(rd, ed0, ax0)            # (the IK's elbow lies this far round from its pole)
         P = np.zeros((L, 3))
+        last_ed = None
         for i in range(L):
-            u = W[i] - Sx[i]
-            dn = max(float(np.linalg.norm(u)), 1e-9)
-            u /= dn
-            pp = pref - u * float(pref @ u)
-            if np.linalg.norm(pp) < 1e-3:
-                alt = np.array([side, 0.5, 0.0])
-                pp = alt - u * float(alt @ u)
-            pp /= max(float(np.linalg.norm(pp)), 1e-9)
-            P[i] = 0.5 * (Sx[i] + W[i]) + pp * (a + b) * 0.6
+            Sv, Wv = Vector(Sx[i]), Vector(W[i])
+            u = Wv - Sv
+            dn = max(u.length, 1e-9)
+            u.normalize()
+            x_ = (a * a - b * b + dn * dn) / (2 * dn)
+            h = math.sqrt(max(a * a - x_ * x_, 0.0))
+            R = shr[x['bone']][i]
+            yr, nr = (R @ y0).normalized(), (R @ n0).normalized()
+            c1 = u.orthogonal().normalized()
+            c2 = u.cross(c1).normalized()
+            best, best_ed = None, None
+            for k in range(72):
+                ph = 2 * math.pi * k / 72
+                ed = c1 * math.cos(ph) + c2 * math.sin(ph)
+                E = Sv + u * x_ + ed * h
+                e = (E - Sv).normalized()
+                n_act = (E - Sv).cross(Wv - E)
+                if n_act.length < 1e-12:
+                    continue
+                n_pred = yr.rotation_difference(e) @ nr
+                err = n_pred.angle(n_act.normalized())
+                if last_ed is not None:
+                    err += 0.15 * ed.angle(last_ed)
+                if best is None or err < best:
+                    best, best_ed = err, ed
+            if best_ed is None or h < 1e-4 * (a + b):
+                best_ed = last_ed if last_ed is not None else (R @ ed0).normalized()
+            best_ed = (best_ed - u * best_ed.dot(u)).normalized()
+            last_ed = best_ed
+            pole_dir = Matrix.Rotation(-delta, 3, u) @ best_ed
+            P[i] = np.array((Sv + Wv) * 0.5 + pole_dir * (a + b) * 0.6)
         out[x['bone']] = dict(W=W, P=P, D=None, lb=lb)
     # 1. the eased point and the elbow's pole keyed; 2. the forearm read as the IK makes it, the hand turned along
     for i in range(L):
@@ -416,6 +478,7 @@ def _hand_assist(context, arm, hands, start, L):
             _key_assist(context, arm, bname, a_, i, start + i, turn=False)
     for bname, a_ in out.items():
         a_['F'] = np.zeros((L, 3))
+        a_['MF'] = [None] * L
     for i in range(L):
         S.frame_set(start + i)
         context.view_layer.update()
@@ -423,6 +486,7 @@ def _hand_assist(context, arm, hands, start, L):
             lo = arm.pose.bones[a_['lb']['lower']]
             f = np.array(lo.tail - lo.head)
             a_['F'][i] = f / max(float(np.linalg.norm(f)), 1e-9)
+            a_['MF'][i] = lo.matrix.to_3x3()
     for bname, a_ in out.items():
         W, D, b = a_['W'], a_['F'], a_['lb']['b']
         vel = (np.roll(W, -1, 0) - np.roll(W, 1, 0)) * 0.5
@@ -439,6 +503,78 @@ def _hand_assist(context, arm, hands, start, L):
     return out
 
 
+UP_CONE = 20.0             # Hand Assist: the arm kept at least this far (degrees) out from straight up (off the head)
+SHRUG_FROM = 80.0          # ... the shoulder starts lifting once the arm is this far up from hanging down (degrees)
+SHRUG_SHARE = 0.33         # ... by this share of the arm's lift beyond that (the shoulder blade's turn)
+SHRUG_MAX = 30.0           # ... at most (degrees)
+
+
+def _off_head(S_, W):
+    """0.24.368 (user's render: the raised arm pressed into the head) the shoulder-to-hand line kept UP_CONE out from
+    straight up, toward the arm's own side."""
+    u = W - S_
+    n = float(np.linalg.norm(u))
+    if n < 1e-9:
+        return W
+    u = u / n
+    up = np.array([0.0, 0.0, 1.0])
+    c = float(np.clip(u @ up, -1, 1))
+    if c <= math.cos(math.radians(UP_CONE)):
+        return W
+    side = 1.0 if S_[0] >= 0 else -1.0
+    out_ = np.array([side, 0.0, 0.0])
+    h = u - up * c
+    if np.linalg.norm(h) < 1e-6 or h @ out_ < 0:
+        h = out_                                       # (straight up / leaning over the head: out to its side)
+    h = h / max(float(np.linalg.norm(h)), 1e-9)
+    a = math.radians(UP_CONE)
+    return S_ + (up * math.cos(a) + h * math.sin(a)) * n
+
+
+def _shrug(context, arm, hands, start, L):
+    """0.24.368 (user's render: the arm raised over the head crushed the shoulder) the shoulder bone (the upper arm's
+    parent) lifted as the arm goes up past the horizontal - SHRUG_SHARE of the lift beyond SHRUG_FROM, at most
+    SHRUG_MAX - keyed; not when the shoulder has a take of its own."""
+    S = context.scene
+    own = {x['bone'] for x, _v, _lb in hands}
+    jobs = []
+    for x, v, lb in hands:
+        up_b = arm.pose.bones[lb['upper']]
+        shb = up_b.parent
+        if shb is None or shb.name in own or shb.parent is None:
+            continue
+        jobs.append((shb, lb, v))
+    if not jobs:
+        return
+    for i in range(L + 1):
+        f = start + (i % L) if i < L else start + L
+        S.frame_set(f)
+        context.view_layer.update()
+        for shb, lb, v in jobs:
+            shb.rotation_mode = 'QUATERNION'
+            shb.rotation_quaternion = Quaternion()
+            context.view_layer.update()
+            Sp = np.array(arm.pose.bones[lb['upper']].head)
+            u = np.asarray(v[i % L], float) - Sp
+            n = float(np.linalg.norm(u))
+            if n < 1e-9:
+                continue
+            elev = math.degrees(math.acos(float(np.clip(-(u / n)[2], -1, 1))))   # (0: hanging down, 180: up)
+            th = min(SHRUG_MAX, max(0.0, elev - SHRUG_FROM) * SHRUG_SHARE)
+            if th > 1e-3:
+                M = shb.matrix.copy()
+                d = (M.to_3x3() @ Vector((0, 1, 0))).normalized()
+                axis = d.cross(Vector((0, 0, 1)))
+                if axis.length > 1e-6:
+                    R = Matrix.Rotation(math.radians(th), 4, axis.normalized())
+                    h = M.translation.copy()
+                    M2 = Matrix.Translation(h) @ R @ Matrix.Translation(-h) @ M
+                    shb.rotation_quaternion = arm.convert_space(pose_bone=shb, matrix=M2, from_space='POSE',
+                                                                to_space='LOCAL').to_quaternion()
+            shb.keyframe_insert('rotation_quaternion', frame=f, group=shb.name)
+        context.view_layer.update()
+
+
 def _key_assist(context, arm, bname, a_, i, frame, place=True, turn=True):
     pb = arm.pose.bones[bname]
     lb = a_['lb']
@@ -452,11 +588,22 @@ def _key_assist(context, arm, bname, a_, i, frame, place=True, turn=True):
     if not turn or a_.get('D') is None:
         context.view_layer.update()
         return
-    # the turn: the control's rest axis swung onto the forearm-and-trail direction (its twist kept)
-    rest = pb.bone.matrix_local.to_3x3()
-    y0 = (rest @ Vector((0, 1, 0))).normalized()
-    q = y0.rotation_difference(Vector(a_['D'][i]))
-    M = (q.to_matrix() @ rest).to_4x4()
+    # 0.24.368 the turn: the hand takes the forearm's own turn (its twist too - a hand turned by the rest axis alone
+    # rolled against the forearm: the wrist / forearm twisted like a candy wrapper), then bends toward the trail
+    # direction by at most BEND_MAX
+    lo = arm.data.bones[lb['lower']]
+    rel = lo.matrix_local.to_3x3().inverted() @ pb.bone.matrix_local.to_3x3()
+    MF = a_['MF'][i]
+    yf = (MF @ Vector((0, 1, 0))).normalized()
+    want = Vector(a_['D'][i]).normalized()
+    ang = yf.angle(want) if want.length > 0 else 0.0
+    if ang > math.radians(BEND_MAX):
+        want = yf.slerp(want, math.radians(BEND_MAX) / ang)
+    q = yf.rotation_difference(want)
+    base = MF @ rel                                   # (the hand riding the forearm as at rest)
+    yh = (base @ Vector((0, 1, 0))).normalized()
+    q2 = yh.rotation_difference((q @ yh).normalized())     # (the bend about the hand's own axis: no twist added)
+    M = (q2.to_matrix() @ base).to_4x4()
     M.translation = Vector(a_['W'][i])
     pb.rotation_mode = 'QUATERNION'
     pb.rotation_quaternion = arm.convert_space(pose_bone=pb, matrix=M, from_space='POSE',

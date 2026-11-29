@@ -125,8 +125,8 @@ pts = [(1 + i, hl[0] + 0.9 * reach * math.cos(2 * math.pi * i / 32), hl[1] - 0.3
         hl[2] + 0.9 * reach * math.sin(2 * math.pi * i / 32)) for i in range(32)]
 pf.put_layer(arm, pf.new_layer('hand.L_ik', 'MOVE', pts, smooth=0.0))
 pf.build(C, arm, 1, 32, 6)
-worst_reach, worst_dir, flips = 0.0, 0.0, 0
-for f in range(1, 33, 3):
+worst_reach, worst_dir, jump, prev = 0.0, 0.0, 0.0, None
+for f in range(1, 34):
     S.frame_set(f)
     C.view_layer.update()
     pb = arm.pose.bones
@@ -134,12 +134,48 @@ for f in range(1, 33, 3):
     worst_reach = max(worst_reach, (pb['hand.L_ik'].head - sh).length / reach)
     hand_y = (pb['hand.L'].tail - pb['hand.L'].head).normalized()
     worst_dir = max(worst_dir, math.degrees(hand_y.angle((wr - el).normalized())))
-    mid = (sh + wr) * 0.5
-    flips += el.z > mid.z + 0.02
+    rr = (arm.data.bones['shoulder.L'].matrix_local.inverted() @ arm.data.bones['upper_arm.L'].matrix_local)
+    tw_now = math.degrees(((rr.inverted() @ (pb['shoulder.L'].matrix.inverted() @ pb['upper_arm.L'].matrix))
+                           .to_quaternion()).to_swing_twist('Y')[1])
+    if prev is not None:
+        jump = max(jump, abs(tw_now - prev))
+    prev = tw_now
 check(f'Hand Assist: never past the stretch (largest {worst_reach:.2f} of the reach), the hand along the forearm '
-      f'(largest {worst_dir:.0f} deg, the trail included), the elbow below the arm\'s line ({flips} frames above), the '
-      f'pole keyed', worst_reach < 0.985 and worst_dir < 40 and flips == 0
+      f'(largest {worst_dir:.0f} deg, the trail included), the upper arm never flips (its roll changes by at most '
+      f'{jump:.0f} deg a frame), the pole keyed', worst_reach < 0.985 and worst_dir < 40 and jump < 10
       and any(fc.data_path.startswith('pose.bones["forearm.L_pole"]') for fc in pf._fcurves(arm, arm.animation_data.action)))
+
+def twist(child, parent):
+    pc, pp = arm.pose.bones[child], arm.pose.bones[parent]
+    rest = arm.data.bones[parent].matrix_local.inverted() @ arm.data.bones[child].matrix_local
+    now = pp.matrix.inverted() @ pc.matrix
+    q = (rest.inverted() @ now).to_quaternion()
+    sw = q.to_swing_twist('Y')
+    return abs(math.degrees(sw[1]))
+
+
+# 0.24.368 (user: "꽈배기처럼 꼬였는데 리밋을 둬야"; the arm raised over the head crushing the shoulder / into the head)
+up_pts = [(1 + i, sh_x, hl[1] - 0.2 * reach, hl[2] + 1.6 * reach * (0.5 - 0.5 * math.cos(2 * math.pi * i / 32)))
+          for i, sh_x in enumerate([arm.data.bones['upper_arm.L'].head_local.x] * 32)]
+pf.put_layer(arm, pf.new_layer('hand.L_ik', 'MOVE', up_pts, smooth=0.0))
+pf.build(C, arm, 1, 32, 6)
+tw = {'upper_arm.L': 0.0, 'forearm.L': 0.0, 'hand.L': 0.0}
+lift, cone = 0.0, 180.0
+head_c = arm.pose.bones['head'].head
+for f in range(1, 33):
+    S.frame_set(f)
+    C.view_layer.update()
+    tw['upper_arm.L'] = max(tw['upper_arm.L'], twist('upper_arm.L', 'shoulder.L'))
+    tw['forearm.L'] = max(tw['forearm.L'], twist('forearm.L', 'upper_arm.L'))
+    tw['hand.L'] = max(tw['hand.L'], twist('hand.L', 'forearm.L'))
+    q = arm.pose.bones['shoulder.L'].rotation_quaternion
+    lift = max(lift, math.degrees(q.angle))
+    u = (arm.pose.bones['hand.L_ik'].head - arm.pose.bones['upper_arm.L'].head).normalized()
+    cone = min(cone, math.degrees(u.angle(Vector((0, 0, 1)))))
+check(f'no candy wrapper: twist at most - upper arm {tw["upper_arm.L"]:.0f}, forearm {tw["forearm.L"]:.0f}, wrist '
+      f'{tw["hand.L"]:.0f} deg', tw['hand.L'] < 3 and tw['forearm.L'] < 10 and tw['upper_arm.L'] < 20)
+check(f'arm over the head: the shoulder lifts ({lift:.0f} deg at most), the arm kept off straight up ({cone:.0f} deg '
+      f'from it at least)', 5 < lift <= 30.5 and cone >= 19.5)
 bpy.ops.mch.perform_layer(name='hand.L_ik', action='SET', key='assist', value=0.0)
 S.frame_set(9)
 C.view_layer.update()
