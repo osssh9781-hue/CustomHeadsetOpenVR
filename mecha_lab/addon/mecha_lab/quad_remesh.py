@@ -822,16 +822,17 @@ def _open_count(me):
     n = len(me.edges)
     if not n:
         return 0
-    cnt = np.zeros(n, np.int32)
     lp = np.empty(len(me.loops), np.int32)
     me.loops.foreach_get('edge_index', lp)
-    np.add.at(cnt, lp, 1)
+    cnt = np.bincount(lp, minlength=n)              # (0.24.370 bincount: np.add.at took 0.25 s on 214k faces)
     return int((cnt == 1).sum())
 
 
 def _close_cracks(me, max_sides=16):
     """0.24.350 the few open edges Fix Mesh lets through (a crack of a closed part) closed before QuadriFlow: it
     keeps a boundary as a hole in the quads, and an odd one cannot be filled with quads afterwards."""
+    if not _open_count(me):                        # 0.24.370 a closed part (most): no whole-mesh BMesh at all
+        return 0
     bm = bmesh.new()
     try:
         bm.from_mesh(me)
@@ -853,6 +854,8 @@ def close_small_holes(me, max_sides=12):
     edges are allowed through) came back as a small hole in the quads (test: 6 open edges).  Each hole of at most
     ``max_sides`` edges is filled, an even one as quads (a hexagon = two quads), so the part stays all quads and
     closed.  Returns how many holes were filled."""
+    if not _open_count(me):                        # 0.24.370 (as _close_cracks: closed - nothing to read)
+        return 0
     bm = bmesh.new()
     try:
         bm.from_mesh(me)
@@ -895,7 +898,10 @@ def _flow(context, src, st, me, kept):
     """QuadriFlow on the prepared mesh ``me`` (freed on an error).  Returns (mesh, kept, miss)."""
     _close_cracks(me)                              # 0.24.350 closed in -> closed (and all quads) out
     src_hard = _hard_list(me)
-    area = sum(p.area for p in me.polygons)
+    import numpy as np
+    _ar = np.empty(len(me.polygons), np.float64)
+    me.polygons.foreach_get('area', _ar)
+    area = float(_ar.sum())
     before = len(me.polygons)
     params = dict(use_mesh_symmetry=False, use_preserve_sharp=kept > 0, use_preserve_boundary=True,
                   preserve_attributes=False, smooth_normals=False, mode='FACES', target_faces=st.faces, seed=0)

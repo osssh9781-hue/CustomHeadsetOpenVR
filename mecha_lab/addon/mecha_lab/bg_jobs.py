@@ -100,6 +100,16 @@ def run_guarded(me, kind, params, timeout):
     result as a new mesh (``me`` untouched, its materials put on the result).  RuntimeError: it did not finish in
     time / failed."""
     d = tempfile.mkdtemp(prefix='mch_guard_')
+    try:
+        return _run_guarded(me, kind, params, timeout, d)
+    finally:
+        # 0.24.370 the folder (the mesh in and out, tens of MB on a dense part) removed - it was left behind every
+        # time (a Quad Remesh of a 214k-face part: 34 MB; 239 of them piled up in one test run)
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _run_guarded(me, kind, params, timeout, d):
     src = os.path.join(d, 'in.blend')
     out = os.path.join(d, 'out.blend')
     send = me.copy()                                  # (sent without its materials: none come back twice)

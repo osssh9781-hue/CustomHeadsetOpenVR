@@ -1167,6 +1167,8 @@ class MCH_OT_bodykit_use_mesh(bpy.types.Operator):
         finally:
             if tmp:
                 MY_DIR[0] = old
+                import shutil
+                shutil.rmtree(tmp, ignore_errors=True)       # 0.24.370 (the scratch folder was left behind)
         src.hide_set(True)
         refresh(root_of(ob))
         context.view_layer.objects.active = ob
