@@ -277,7 +277,7 @@ def analyse(context, shape, body=None, starts=None):
         root_tris = T[skin[inv[T]].any(1)]
     return {'V': V, 'T': T, 'root_tris': root_tris, 'bvh': bvh, 'kd': kd, 'cen': cen, 'D': D, 'dmax': dmax,
             'way': way, 'thick': thick, 'h': h, 'size': size, 'body': body, 'roots': int(roots.sum()), 'pieces': k,
-            'picked': bool(starts), 'rootc': roots, 'comp': comp, 'colors': colors,
+            'picked': bool(starts), 'rootc': roots, 'comp': comp, 'colors': colors, 'pairs': pairs, 'thick': thick,
             'root_border': root_border(V, T, root_tris)}
 
 
@@ -807,45 +807,47 @@ def _chain_fit(S, L, k, rounds=6):
 
 def fill_gaps(a, traced, pieces, root_fill, seed, cap):
     """0.24.372 Root Fill (user: "빵꾸났어 - 뿌리 지정하는 부분 좀 더 채워 주는 게"): the traced strands start where
-    the shape's flow gathers (a crown), leaving bald patches round it; points spread evenly over the root area that
-    no strand starts near get strands of their own - traced from there along the shape's flow (as the others, kept
-    in it) - up to ``cap`` more.  ``root_fill`` 1: no gap wider than the even spacing; less: only the wider gaps."""
+    the shape's flow gathers, leaving bald patches of the root area; each point spread evenly over it that no
+    strand starts near gets one: the nearest traced strand's way, moved to start there (the move eased out over its
+    first half - on along its neighbour's way, as hair beside it lies), up to ``cap`` more.  Stubs (a strand that
+    ran out through the shape's thickness at once - a brush-cut end showing) are left out and their place filled
+    so.  ``root_fill`` 1: no gap wider than the even spacing; less: only the wider gaps."""
     cand = root_candidates(a, seed)
     if cand is None or root_fill <= 0 or not traced:
         return traced, pieces
     rng = np.random.default_rng(int(seed) + 303)
+    ln = np.array([float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum()) for q in traced])
+    keep = ln >= max(a['h'] * 4.0, float(np.median(ln)) * 0.2)
+    if keep.sum() >= max(8, len(traced) // 10):
+        traced = [q for q, k_ in zip(traced, keep) if k_]
+        pieces = [c for c, k_ in zip(pieces, keep) if k_]
     n_even = max(len(traced), 200)
     r = math.sqrt(cand['area'] / n_even)
     gap = r * (1.0 + 2.0 * (1.0 - float(root_fill)))
-    idx = _even_roots(cand, n_even, rng)
-    Q, QN = cand['P'][idx], cand['N'][idx]
-    kd = KDTree(len(traced) + len(Q))
+    Q = cand['P'][_even_roots(cand, n_even, rng)]
+    kd = KDTree(len(traced))
     for i, q in enumerate(traced):
         kd.insert(Vector(q[0]), i)
     kd.balance()
+    out, pcs = list(traced), list(pieces)
     added = []
     kda = None
-    h, kdc, comp = a['h'], a['kd'], a['comp']
-    step = h * 0.9
-    out, pcs = list(traced), list(pieces)
-    for q, nq in zip(Q, QN):
+    for q in Q:
         if len(added) >= cap:
             break
-        if kd.find(Vector(q))[2] < gap:
+        _co, i, d = kd.find(Vector(q))
+        if d < gap or (kda is not None and kda.find(Vector(q))[2] < gap):
             continue
-        if kda is not None and kda.find(Vector(q))[2] < gap:
-            continue
-        start = q - nq * (h * 0.35)                     # (just inside the shape: its root on the body's skin)
-        fwd, _end = _walk(a, start, 0.3, False, step)
-        if len(fwd) < 2:
-            continue
-        out.append(np.array([q] + fwd))
-        _co, cq, _dd = kdc.find(Vector(start))
-        pcs.append(int(comp[cq]))
+        P = traced[i]
+        sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        f = np.clip(1.0 - sl / max(sl[-1] * 0.5, 1e-12), 0.0, 1.0)
+        f = f * f * (3.0 - 2.0 * f)
+        out.append(P + (q - P[0])[None, :] * f[:, None])
+        pcs.append(pieces[i])
         added.append(q)
         kda = KDTree(len(added))                        # (the gaps filled so far: not filled twice)
-        for i, a_ in enumerate(added):
-            kda.insert(Vector(a_), i)
+        for k_, a_ in enumerate(added):
+            kda.insert(Vector(a_), k_)
         kda.balance()
     return out, pcs
 

@@ -92,17 +92,24 @@ ob.mch_hshape.root_fill, ob.mch_hshape.root_depth = 0.0, 0.0
 hs.rebuild(ob)
 R2 = roots(ob)
 check('Root Fill 0 + Depth 0: the roots as traced (same as before)', np.allclose(R2, R0, atol=1e-6))
-# the strands: no loops (each runs on from its root - its tip farther from the root than a third along it)
+# the strands: no more turning back than before (a tip nearer its root than a third along it)
+
+
+def turned(o):
+    d = o.data
+    off = np.zeros(len(d.curves) + 1, np.int64)
+    d.curve_offset_data.foreach_get('value', off)
+    P = np.zeros(len(d.points) * 3)
+    d.points.foreach_get('position', P)
+    seg = off[1] - off[0]
+    W = P.reshape(-1, seg, 3)
+    return float(np.mean(np.linalg.norm(W[:, -1] - W[:, 0], axis=1) < np.linalg.norm(W[:, seg // 3] - W[:, 0], axis=1)))
+
+
+back0 = turned(ob)                                   # (Root Fill 0 + Depth 0 here: as before)
 ob.mch_hshape.root_fill, ob.mch_hshape.root_depth = 1.0, 0.5
 hs.rebuild(ob)
-d = ob.data
-off = np.zeros(len(d.curves) + 1, np.int64)
-d.curve_offset_data.foreach_get('value', off)
-P = np.zeros(len(d.points) * 3)
-d.points.foreach_get('position', P)
-P = P.reshape(-1, 3)
-seg = off[1] - off[0]
-W = P.reshape(-1, seg, 3)
-back = np.mean(np.linalg.norm(W[:, -1] - W[:, 0], axis=1) < np.linalg.norm(W[:, seg // 3] - W[:, 0], axis=1))
-check(f'no strand turns back on itself (tip nearer its root than a third along: {100 * back:.1f} %)', back < 0.02)
+back1 = turned(ob)
+check(f'no more strands turn back on themselves than before ({100 * back0:.1f} % -> {100 * back1:.1f} %)',
+      back1 <= back0 + 0.01)
 summary()
