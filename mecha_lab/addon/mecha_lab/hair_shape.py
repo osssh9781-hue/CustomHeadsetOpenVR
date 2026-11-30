@@ -670,7 +670,188 @@ def _cut(S, cut):
             + np.take_along_axis(S, (i0 + 1)[..., None], axis=1) * w)
 
 
-def finish(G, p, size, seed, pieces=None, colors=None, body_colors=None, base=None, edge=None):
+ROOTS_ON = 'mch_hair_roots'              # 0.24.372 on a hair object: Root Fill / Root Depth apply (new hair; or set)
+ROOT_CANDIDATES = 30000                 # points spread over the root area (Root Fill picks the strands' roots from them)
+
+
+def root_candidates(a, seed):
+    """0.24.372 (user's render: "빵꾸났어 - 뿌리 지정하는 부분 좀 더 채워 주는 게 좋을 거 같아, 안쪽으로 뿌리도 박히고")
+    points spread evenly over the root area (world), with the way into the body there (the shape's own outward
+    side where it lies on the body; with no body, into the shape).  None: no root area."""
+    V, T = a['V'], a.get('root_tris')
+    if T is None or not len(T):
+        return None
+    A, B, Cc = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    cr = np.cross(B - A, Cc - A)
+    ar = 0.5 * np.linalg.norm(cr, axis=1)
+    tot = float(ar.sum())
+    if tot <= 1e-18:
+        return None
+    nrm = cr / np.maximum(2.0 * ar[:, None], 1e-18)
+    if a.get('body') is None:
+        nrm = -nrm
+    rng = np.random.default_rng(int(seed) + 101)
+    m = ROOT_CANDIDATES
+    k = rng.choice(len(T), m, p=ar / tot)
+    u, v = rng.random(m), rng.random(m)
+    flip = u + v > 1.0
+    u[flip], v[flip] = 1.0 - u[flip], 1.0 - v[flip]
+    P = A[k] + (B[k] - A[k]) * u[:, None] + (Cc[k] - A[k]) * v[:, None]
+    N = nrm[k]
+    body = a.get('body')
+    if body is not None:                              # (only the shape's side that lies on the body: not its walls
+        try:                                          #  rising off it; into the body along the body's own normal)
+            bb, _bs = _body_tree(bpy.context, body)
+        except (AttributeError, ReferenceError, RuntimeError):
+            bb = None
+        if bb is not None:
+            tol = a['size'] * 0.03
+            keep = np.zeros(m, bool)
+            for i in range(m):
+                loc, bn, _f, d = bb.find_nearest(Vector(P[i]))
+                if loc is None:
+                    continue
+                bn = np.array(bn)
+                inside = float(np.dot(P[i] - np.array(loc), bn)) < 0
+                if (d < tol * 0.5 or inside) and float(np.dot(nrm[k[i]], -bn)) > 0.3:
+                    keep[i] = True
+                    N[i] = -bn
+            if keep.sum() >= 50:
+                share = float(keep.mean())
+                P, N, tot = P[keep], N[keep], tot * share
+    return {'P': P, 'N': N, 'area': tot}
+
+
+def _even_roots(cand, n, rng):
+    """``n`` of the candidate points, spread evenly (a point closer than the spacing to one already taken is left
+    for the end: the area filled first, then denser)."""
+    P = cand['P']
+    m = len(P)
+    if n >= m:
+        return rng.permutation(m)[:n] if n <= m else np.concatenate([rng.permutation(m), rng.integers(0, m, n - m)])
+    r = math.sqrt(cand['area'] / max(n, 1)) * 0.75
+    order = rng.permutation(m)
+    kd = KDTree(m)
+    for i in range(m):
+        kd.insert(Vector(P[i]), i)
+    kd.balance()
+    taken = np.zeros(m, bool)
+    near = np.zeros(m, bool)
+    pick = []
+    for i in order.tolist():
+        if near[i]:
+            continue
+        pick.append(i)
+        taken[i] = True
+        for _co, j, _d in kd.find_range(Vector(P[i]), r):
+            near[j] = True
+        if len(pick) >= n:
+            break
+    if len(pick) < n:
+        rest = order[~taken[order]]
+        pick.extend(rest[:n - len(pick)].tolist())
+    return np.array(pick[:n], np.int64)
+
+
+def place_roots(S, t, cand, depth, h, cache=None):
+    """0.24.372 Root Depth (user: "시작되는 뿌리는 메쉬 안으로 좀 들어가는 게 좋지 않을까 - 안 들어가면 빗자루처럼
+    끝이 마감되잖아"): each strand's root taken to the nearest point of the root area (the body's skin under it) and
+    on into the body by ``depth`` x 2 cells along the body's way in; the next few points eased after it, so the strand
+    comes up out of the skin.  ``S`` (N, seg, 3), local."""
+    N = len(S)
+    if cand is None or not N or depth <= 0:
+        return S
+    key = (N, zlib.crc32(np.round(S[:, 0], 5).tobytes()))
+    hit = cache.get('roots_fit') if cache is not None else None
+    if hit is not None and hit[0] == key:
+        j = hit[1]
+    else:
+        kdc = cand.get('kd')
+        if kdc is None:
+            kdc = cand['kd'] = KDTree(len(cand['P']))
+            for i, q in enumerate(cand['P']):
+                kdc.insert(Vector(q), i)
+            kdc.balance()
+        j = np.array([kdc.find(Vector(q))[1] for q in S[:, 0]], np.int64)
+        if cache is not None:
+            cache['roots_fit'] = (key, j)
+    tgt = cand['P'][j] + cand['N'][j] * (float(depth) * h * 2.0)
+    off = tgt - S[:, 0]
+    w = np.clip(1.0 - t / 0.3, 0.0, 1.0) ** 1.5           # (the root all the way, the first points less, then none)
+    L = np.linalg.norm(np.diff(S, axis=1), axis=2)
+    S = S + off[:, None, :] * w[None, :, None]
+    return _chain_fit(S, L, int(np.count_nonzero(w > 0)))
+
+
+def _chain_fit(S, L, k, rounds=6):
+    """The moved part (points 0..``k``) back to its segments' lengths ``L`` (a comb, Gravity ... keep their lengths)
+    with its two ends held, staying on the eased shape: each round each segment keeps its way and gets its length
+    back from the root on, and what then misses point ``k`` is taken back evenly along the part."""
+    if k < 2 or k >= S.shape[1]:
+        return S
+    P = S[:, :k + 1].copy()
+    Lk = L[:, :k]
+    joint = P[:, k].copy()
+    ramp = np.concatenate([np.zeros((len(P), 1)), np.cumsum(Lk, axis=1)], axis=1)
+    ramp /= np.maximum(ramp[:, -1:], 1e-12)
+    for _r in range(rounds):
+        d = np.diff(P, axis=1)
+        d /= np.maximum(np.linalg.norm(d, axis=2, keepdims=True), 1e-12)
+        P[:, 1:] = P[:, :1] + np.cumsum(d * Lk[..., None], axis=1)
+        P += (joint - P[:, k])[:, None, :] * ramp[..., None]
+    P[:, k] = joint
+    S = S.copy()
+    S[:, :k + 1] = P
+    return S
+
+
+def fill_gaps(a, traced, pieces, root_fill, seed, cap):
+    """0.24.372 Root Fill (user: "빵꾸났어 - 뿌리 지정하는 부분 좀 더 채워 주는 게"): the traced strands start where
+    the shape's flow gathers (a crown), leaving bald patches round it; points spread evenly over the root area that
+    no strand starts near get strands of their own - traced from there along the shape's flow (as the others, kept
+    in it) - up to ``cap`` more.  ``root_fill`` 1: no gap wider than the even spacing; less: only the wider gaps."""
+    cand = root_candidates(a, seed)
+    if cand is None or root_fill <= 0 or not traced:
+        return traced, pieces
+    rng = np.random.default_rng(int(seed) + 303)
+    n_even = max(len(traced), 200)
+    r = math.sqrt(cand['area'] / n_even)
+    gap = r * (1.0 + 2.0 * (1.0 - float(root_fill)))
+    idx = _even_roots(cand, n_even, rng)
+    Q, QN = cand['P'][idx], cand['N'][idx]
+    kd = KDTree(len(traced) + len(Q))
+    for i, q in enumerate(traced):
+        kd.insert(Vector(q[0]), i)
+    kd.balance()
+    added = []
+    kda = None
+    h, kdc, comp = a['h'], a['kd'], a['comp']
+    step = h * 0.9
+    out, pcs = list(traced), list(pieces)
+    for q, nq in zip(Q, QN):
+        if len(added) >= cap:
+            break
+        if kd.find(Vector(q))[2] < gap:
+            continue
+        if kda is not None and kda.find(Vector(q))[2] < gap:
+            continue
+        start = q - nq * (h * 0.35)                     # (just inside the shape: its root on the body's skin)
+        fwd, _end = _walk(a, start, 0.3, False, step)
+        if len(fwd) < 2:
+            continue
+        out.append(np.array([q] + fwd))
+        _co, cq, _dd = kdc.find(Vector(start))
+        pcs.append(int(comp[cq]))
+        added.append(q)
+        kda = KDTree(len(added))                        # (the gaps filled so far: not filled twice)
+        for i, a_ in enumerate(added):
+            kda.insert(Vector(a_), i)
+        kda.balance()
+    return out, pcs
+
+
+def finish(G, p, size, seed, pieces=None, colors=None, body_colors=None, base=None, edge=None, roots=None,
+           roots_on=False, cache=None):
     """The strands as drawn (local): (points (N, seg, 3), radius (N, seg), colour (N, seg, 4)) - the traced ones
     ``G`` (n, seg, 3) and Amount - n more beside them; Spread, Clump (+ Size), Tip Gather, Volume, Length Random,
     Frizz, Curl; thickness; colour (``colors``: painted, per traced point).  ``base``: the traced strands as traced
@@ -734,6 +915,8 @@ def finish(G, p, size, seed, pieces=None, colors=None, body_colors=None, base=No
         ang = t[None, :] * float(p.curl_turns) * 2 * math.pi + rng.random(N)[:, None] * 2 * math.pi
         amp = float(p.curl) * spread * np.minimum(t * 4.0, 1.0)
         S = S + (np.cos(ang)[..., None] * u_[:, None, :] + np.sin(ang)[..., None] * v_[:, None, :]) * amp[None, :, None]
+    if roots_on and roots is not None:                 # 0.24.372 Root Depth (last: the rest as it was)
+        S = place_roots(S, t, roots, float(getattr(p, 'root_depth', 0.0)), h, cache)
     R = np.tile(p.root_thick + (p.root_thick * p.tip_thin - p.root_thick) * t, (N, 1))
     tip = np.array(tuple(p.tip_color) + (1.0,))
     if p.use_polypaint and colors is not None:
@@ -758,7 +941,11 @@ def is_hair(ob):
 
 def _trace_key(p):
     """What the tracing reads (0.24.180: not Amount - the strands beside the traced ones are made again only)."""
-    return (round(p.fill, 4), int(p.seed))
+    key = (round(p.fill, 4), int(p.seed))
+    ob = p.id_data
+    if isinstance(ob, bpy.types.Object) and ob.get(ROOTS_ON):         # 0.24.372 Root Fill traces the gaps too
+        key += (round(float(p.root_fill), 3),)
+    return key
 
 
 def _collection(context):
@@ -810,6 +997,8 @@ def _trace_into(context, ob, a):
     """Trace the strands for the hair ``ob`` (its settings) through the analysed shape: the cache entry."""
     p = ob.mch_hshape
     traced_w, pieces = trace(a, TRACE_MAX, p.fill, p.seed)
+    if ob.get(ROOTS_ON) and p.root_fill > 0:              # 0.24.372 Root Fill: the bald patches traced too
+        traced_w, pieces = fill_gaps(a, traced_w, pieces, p.root_fill, p.seed, TRACE_MAX)
     colors = _paint_along(a, traced_w)
     body_cols = None
     if colors is None and a['body'] is not None:
@@ -823,7 +1012,14 @@ def _trace_into(context, ob, a):
             kd.insert(Vector(q), i)
         kd.balance()
         edge = np.array([kd.find(Vector(q[0]))[2] for q in traced_w]) / max(_scale(ob), 1e-9)
+    rc_ = root_candidates(a, p.seed)
+    if rc_ is not None:                                    # (0.24.372 Root Fill: in the hair's own space)
+        nl = rc_['N'] @ np.linalg.inv(inv[:3, :3])         # (a normal: by the inverse transpose)
+        nl /= np.maximum(np.linalg.norm(nl, axis=1, keepdims=True), 1e-12)
+        sc = max(_scale(ob), 1e-9)
+        rc_ = {'P': rc_['P'] @ inv[:3, :3].T + inv[:3, 3], 'N': nl, 'area': rc_['area'] / (sc * sc)}
     return {'key': _trace_key(p), 'strands': [q @ inv[:3, :3].T + inv[:3, 3] for q in traced_w], 'edge': edge,
+            'roots_at': rc_,
             'pieces': np.array(pieces, np.int64), 'colors': colors, 'body_colors': body_cols,
             'size': a['size'] / max(_scale(ob), 1e-9), 'roots': a['roots'], 'n_pieces': a['pieces']}
 
@@ -952,7 +1148,7 @@ def rebuild(ob, context=None, force_trace=False):
         _CACHE[ob.name] = cache
     G = guides(ob, cache, p, context)
     P, R, Cc = finish(G, p, cache['size'], p.seed, cache['pieces'], cache.get('C0'), cache.get('body_colors'),
-                      cache.get('G0'), cache.get('edge'))
+                      cache.get('G0'), cache.get('edge'), cache.get('roots_at'), bool(ob.get(ROOTS_ON)), cache)
     _write(ob, P, R, Cc)
     viewport_share(ob, p.display)
     return len(P)
@@ -1009,6 +1205,7 @@ def make(context, shape, body=None, starts=None):
     except (AttributeError, TypeError):
         pass
     ob[KEY] = 1
+    ob[ROOTS_ON] = 1                                  # 0.24.372 (older hair: as it was, until Root Fill / Depth is moved)
     _BUSY[0] = True
     try:
         p = ob.mch_hshape
@@ -1120,6 +1317,14 @@ def _upd(self, context):
         bpy.app.timers.register(_timer, first_interval=0.15)
 
 
+def _upd_roots(self, context):
+    """0.24.372 Root Fill / Root Depth moved on a hair made before them: they apply to it from now on."""
+    ob = self.id_data
+    if not _BUSY[0] and isinstance(ob, bpy.types.Object) and is_hair(ob) and not ob.get(ROOTS_ON):
+        ob[ROOTS_ON] = 1
+    _upd(self, context)
+
+
 def _upd_view_width(self, context):
     ob = self.id_data
     if isinstance(ob, bpy.types.Object) and is_hair(ob):
@@ -1157,7 +1362,9 @@ LIVE = ('count', 'fill', 'seed', 'segments', 'clump', 'frizz', 'curl', 'curl_tur
         # 0.24.183 (user: "가생이로 갈수록 짧아지는 것도 만들어 줘")
         'edge_short', 'edge_width',
         # 0.24.268 (user: "뷰포트에서 디자인 맞췄으니까 렌더에서 그거에 맞게 - 렌더 돌리면 너무 빵빵해져")
-        'display_render', 'display_width')
+        'display_render', 'display_width',
+        # 0.24.372 (user: "빵꾸났어 ... 뿌리 지정하는 부분 좀 더 채워 주고 안쪽으로 뿌리도 박히고")
+        'root_fill', 'root_depth')
 
 
 class MCH_PG_HairShape(bpy.types.PropertyGroup):
@@ -1228,6 +1435,12 @@ class MCH_PG_HairShape(bpy.types.PropertyGroup):
     edge_width: FloatProperty(name='Edge Width', default=0.4, min=0.02, max=1.0, update=_upd,
                               description='How far in from the border they get shorter: a share of the way to the '
                                           'middle (1: shorter all the way from the middle)')
+    root_fill: FloatProperty(name='Root Fill', default=1.0, min=0.0, max=1.0, update=_upd_roots,
+                             description='The roots spread evenly over the whole root area (no bald spots): 0 as '
+                                         'traced (bunched where the shape\'s flow meets), 1 all evenly spread')
+    root_depth: FloatProperty(name='Root Depth', default=0.5, min=0.0, max=2.0, update=_upd_roots,
+                              description='The roots taken down to the body\'s skin and this far into it (0: as '
+                                          'traced, 1: about a cell of the shape deep) - no brush-cut ends showing')
     use_polypaint: BoolProperty(name='Use Polypaint', default=True, update=_upd,
                                 description='The colour painted on the hair shape (along each strand), else the '
                                             'body\'s at the root; off: Root Color')
@@ -1887,6 +2100,7 @@ def draw(layout, context, ob=None):
                          ('Shape', ('volume', 'spread', 'gravity', 'curl', 'curl_turns', 'frizz', 'clump',
                                     'clump_size', 'gather')),
                          ('Bend', ()),
+                         ('Roots', ('root_fill', 'root_depth')),
                          ('Thickness', ('root_thick', 'tip_thin'))):
         col = box.column(align=True)
         col.label(text=group)
