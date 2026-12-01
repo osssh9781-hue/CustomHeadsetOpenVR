@@ -346,6 +346,8 @@ def bottom_taken(context, k=1.0, region_w=None):
 
 ACTIONS = (('apply_mods', 'stack', 'Apply Modifiers', ('op', 'mch.apply_modifiers_pick', {})),
            ('reset_axis', 'axes', 'Reset Axis', ('op', 'mch.object_tidy', {'action': 'RESET_AXIS'})),
+           # 0.24.373 (user: "밴드 툴 ... 중간 바에 놔 줘, 누르면 오른쪽 탭에 툴로 설정 뜨게, 오리진 투 지오메트리 왼쪽에")
+           ('bend', 'png:deform', 'Bend', ('op', 'mch.side_page', {'page': 'BEND'})),
            ('origin_geo', 'origin', 'Origin to Geometry', ('op', 'mch.object_tidy', {'action': 'ORIGIN_GEOMETRY'})),
            ('origin_cur', 'origin', 'Origin to 3D Cursor', ('op', 'mch.object_tidy', {'action': 'ORIGIN_CURSOR'})),
            ('symmetry', 'X', 'Symmetry', ('op', 'mch.object_tidy', {'action': 'SYMMETRY'})),
@@ -504,7 +506,7 @@ def dock_items(context, region_w, region_h, k=1.0):
     # 0.24.234 too wide for the view (Options, GoZ, Bevel at its end): the big tiles narrower, to fit
     room_w = region_w - 2 * (left_inset(context) + 10 * k)      # (centred: as much room on both sides)
     if w > room_w and n:
-        cut = min((w - room_w) / n, tw * 0.35)
+        cut = min((w - room_w) / n, tw * 0.45)      # (0.24.373 0.35 -> 0.45: the Bend tile added; it ran off the right)
         tw -= cut
         w -= cut * n
     h = th + 2 * pad
@@ -884,7 +886,8 @@ class MCH_OT_side_page(bpy.types.Operator):
                                         ('SIMPLE', 'Simple', 'A plain Principled material, set like the shader panel'),
                                         ('DECALS', 'Decals', 'Decals: place them, their look and damage'),
                                         ('HDRI', 'HDRI', 'The scene\'s HDRI lighting'),
-                                        ('SHAPES', 'Shapes', 'Random base shapes: Polygon, Curved, variations')],
+                                        ('SHAPES', 'Shapes', 'Random base shapes: Polygon, Curved, variations'),
+                                        ('BEND', 'Bend', 'Bend the selected part (live)')],
                                  default='MATERIAL')
 
     def execute(self, context):
@@ -1236,7 +1239,8 @@ def register():
     wmt.mch_side_page = bpy.props.EnumProperty(items=[('TOOL', 'Tool', ''), ('MATERIAL', 'Mech', ''),
                                                       ('CREATURE', 'Creature', ''), ('SIMPLE', 'Simple', ''),
                                                       ('DECALS', 'Decals', ''),
-                                                      ('HDRI', 'HDRI', ''), ('SHAPES', 'Shapes', '')],
+                                                      ('HDRI', 'HDRI', ''), ('SHAPES', 'Shapes', ''),
+                                                      ('BEND', 'Bend', '')],
                                                 default='TOOL', options={'SKIP_SAVE'})
     for c in CLASSES:
         bpy.utils.register_class(c)

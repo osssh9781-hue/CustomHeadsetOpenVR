@@ -28,7 +28,9 @@ TABS = 34.0              # 0.24.95 the Tool | Material | HDRI tabs under the tit
 PAGES = {'MATERIAL': ('Mech', 'material'), 'CREATURE': ('Creature', 'creature'),
          'SIMPLE': ('Simple', 'material'),   # 0.24.263 a plain Principled material, shader-panel style
          'DECALS': ('Decals', 'decal'),
-         'HDRI': ('Render', 'hdri'), 'SHAPES': ('Shapes', 'shapes')}   # 0.24.137 HDRI -> Render   # 0.24.95 Shapes: random base shapes
+         'HDRI': ('Render', 'hdri'), 'SHAPES': ('Shapes', 'shapes'),   # 0.24.137 HDRI -> Render   # 0.24.95 Shapes: random base shapes
+         'BEND': ('Bend', 'png:deform')}     # 0.24.373 the dock's Bend button: the Bend card here, like a tool's settings
+NO_TAB = {'BEND'}        # (opened from its button: no tab of its own in the row, shown while it is open)
 SECTION = 26.0
 BIG_SECTION = 34.0       # 0.24.213 a big coloured title (a box whose title label has a STRIP_COLOR_0n icon)
 NOTE = 17.0
@@ -616,6 +618,16 @@ def content(context, tool, x, width, k):
     if page(context) == 'SHAPES':
         from . import random_shapes
         return random_shapes.page(context, x, width, k)
+    if page(context) == 'BEND':                      # 0.24.373 Bend any part (the Live Stack's Bend card)
+        from . import bend_any
+        b = Builder('BEND', x, width, k)
+        ob = context.active_object
+        tree = pc.capture(lambda layout, ctx: bend_any.draw(layout, ctx), context)
+        if ob is None or ob.type != 'MESH' or tree is None or not tree.children:
+            b.note(('note', 'Select a part (a mesh) to bend it', True, None, None, None, True), x, width)
+        else:
+            b.node(tree, x, width)
+        return b.out, -b.y
     b = Builder(tool, x, width, k)
     tree, lt = _trees(context, tool)
     if tree is not None:
@@ -698,7 +710,7 @@ def panel_width():
     except (ImportError, AttributeError):
         key = ''
     if key not in _PW:
-        names = ['Tool'] + [PAGES[p][0] for p in PAGES]
+        names = ['Tool'] + [PAGES[p][0] for p in PAGES if p not in NO_TAB]
         need = sum(_text_w(n, TAB_TEXT) + 14.0 for n in names) + 3.0 * (len(names) - 1) + 2 * PAD
         _PW[key] = float(min(440.0, max(WIDTH, need)))
     return _PW[key]
@@ -768,6 +780,13 @@ def layout(context, region_w, region_h, k=1.0):
         floor = 0.0
     head = (HEAD + TABS) * k
     room = top - BOTTOM_MARGIN * k - floor - head - 2 * PAD * k
+    if pg == 'BEND' and room < min(h, 6 * ROW * k):   # 0.24.373 (a narrow view: the dock runs under the panel and left it
+        try:                                          #  no room) the short Bend page reaches down over the dock - drawn
+            from . import ui_bars                     #  after it, on top - to the row of boxes
+            room = max(room, top - BOTTOM_MARGIN * k - (ui_bars.bottom_taken(context, k, region_w)
+                                                        + ui_bars._row_h(context, k, region_w)) - head - 2 * PAD * k)
+        except (ImportError, AttributeError, TypeError, ReferenceError):
+            pass
     view = max(0.0, min(h, room))
     wm = context.window_manager
     scroll = max(0.0, min(float(getattr(wm, 'mch_side_scroll', 0.0)), h - view))
@@ -783,7 +802,7 @@ def layout(context, region_w, region_h, k=1.0):
     # 0.24.95 six with Shapes: a narrower gap, each as wide as its name needs plus a little
     # 0.24.137 each tab as wide as its name really is in the font ("Mech" is wider than "Tool": with "Render" for
     # "HDRI" the letter-count share cut it to "Me…"), the spare room shared out evenly
-    tabs = [('Tool', 'TOOL')] + [(PAGES[p][0], p) for p in PAGES]
+    tabs = [('Tool', 'TOOL')] + [(PAGES[p][0], p) for p in PAGES if p not in NO_TAB]
     gap = 3 * k
     room = w - 2 * PAD * k - (len(tabs) - 1) * gap
     need = [_text_w(label, TAB_TEXT * k) + 8 * k for label, _p in tabs]
