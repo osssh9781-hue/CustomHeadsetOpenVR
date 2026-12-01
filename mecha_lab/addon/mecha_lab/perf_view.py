@@ -179,6 +179,8 @@ def section(b, context, x, width):
                 cells.append(mu.button('Subdiv 0', 'mch.perf_part', name=name, action='SUBD0'))
             cells.append(mu.button('Hide', 'mch.perf_part', name=name, action='HIDE'))
             b.place_row(cells, sx, sw, columns=len(cells))
+        from . import scene_diag                     # 0.24.374 (user: "씬 진단 버튼 만들어 줘")
+        scene_diag.rows(b, context, sx, sw)
     summ = (f'{ms:.0f} ms  ' if ms is not None else '') + _fmt(s['total'])
     mu.section(b, 'perf', i18n.tr('Performance'), x, width, fill, summary=summ, colour=mu.COLOURS['perf'])
 

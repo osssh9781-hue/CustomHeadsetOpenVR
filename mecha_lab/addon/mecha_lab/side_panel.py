@@ -780,9 +780,10 @@ def layout(context, region_w, region_h, k=1.0):
         floor = 0.0
     head = (HEAD + TABS) * k
     room = top - BOTTOM_MARGIN * k - floor - head - 2 * PAD * k
-    if pg == 'BEND' and room < min(h, 6 * ROW * k):   # 0.24.373 (a narrow view: the dock runs under the panel and left it
-        try:                                          #  no room) the short Bend page reaches down over the dock - drawn
-            from . import ui_bars                     #  after it, on top - to the row of boxes
+    if room < min(h, 3 * ROW * k):                   # 0.24.373 (a narrow view: the dock runs under the panel and left it
+        try:                                          #  no room - it showed nothing) the panel reaches down over the
+            from . import ui_bars                     #  dock - drawn after it, on top - to the row of boxes (0.24.374:
+                                                      #  every page, not only Bend: the Render page's Scene Diagnose)
             room = max(room, top - BOTTOM_MARGIN * k - (ui_bars.bottom_taken(context, k, region_w)
                                                         + ui_bars._row_h(context, k, region_w)) - head - 2 * PAD * k)
         except (ImportError, AttributeError, TypeError, ReferenceError):

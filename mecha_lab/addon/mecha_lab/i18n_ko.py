@@ -1254,6 +1254,8 @@ KO = {
     'Belt: factory settings': '벨트: 초기 설정',
     'Belts': '벨트',
     'Bend': '벤드',
+    'Scene Diagnose': '씬 진단',
+    'Copy Report': '보고서 복사',
     'Select a part (a mesh) to bend it': '휘게 할 파트(메쉬)를 선택하세요',
     'Bend the selected part (live)': '선택한 파트 휘기 (라이브)',
     'Bend (toward a side of the view you look through)': '벤드 (보고 있는 화면의 한쪽 방향으로)',
