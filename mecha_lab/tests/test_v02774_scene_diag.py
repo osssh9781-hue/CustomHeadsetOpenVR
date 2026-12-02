@@ -99,4 +99,12 @@ check(f'every visible part timed on its own too (BigMesh {(bp["eval"] or 0) * 10
 check(f'a part a cut took all of: said ({[t[0] for t in ep["tips"]]})', any(k == 'empty' for k, _t in ep['tips']))
 txt = sd.report_text()
 check('the report: each part\'s own time beside its modifiers\' (on its own ...)', 'on its own' in txt)
+# 0.24.376 (user: "렌더 켜고 작업해서 그래") a Rendered view: said first, with the heaviest part
+r2 = dict(res)
+r2['rendered'] = ['CYCLES']
+adv = sd._advice(r2)
+check(f'a Rendered (Cycles) view said first: {adv[0][0][:90]}', 'Rendered (Cycles)' in adv[0][0] and '렌더' in adv[0][1])
+ev = [p['eval'] for p in res['parts']]
+check(f'each part\'s own time over what most parts take (the update\'s own cost off): {[round(e * 1000, 1) for e in ev][:5]}',
+      sorted(ev)[len(ev) // 2] == 0.0)
 summary()

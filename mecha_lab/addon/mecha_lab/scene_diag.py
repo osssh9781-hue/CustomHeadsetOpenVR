@@ -92,6 +92,13 @@ def diagnose(context):
         t1 = time.perf_counter()
         dg.update()
         p['eval'] = max(0.0, time.perf_counter() - t1 - idle)
+    # 0.24.376 (the user's report: every part "on its own 4-8 ms" - an update's own cost in a scene of 741 parts, not
+    # the part's) what most parts take is the floor: only what a part takes beyond it is its own
+    ev = sorted(p['eval'] for p in parts if p['eval'] is not None)
+    floor = ev[len(ev) // 2] if ev else 0.0
+    for p in parts:
+        if p['eval'] is not None:
+            p['eval'] = max(0.0, p['eval'] - floor)
     for p in parts:
         p['cost'] = max(p['time'], p['eval'] or 0.0)
         p['tips'] = _tips(p.pop('ob'), p.pop('m'), p['tris'], p['base'], p['eval'])
@@ -104,9 +111,18 @@ def diagnose(context):
     loops = sum(len(m.loops) for m in meshes)
     mb = (verts * 12 + loops * 8 + polys * 12) / 1e6      # (positions, corners, faces - attributes on top)
     steps = getattr(context.preferences.edit, 'undo_steps', 0)
+    rendered = []                                   # 0.24.376 (user: "렌더 켜고 작업해서 그래") views drawn by the render
+    try:                                            # engine: every change sends the scene to it again
+        for win in context.window_manager.windows:
+            for area in win.screen.areas:
+                if area.type == 'VIEW_3D' and area.spaces.active.shading.type == 'RENDERED':
+                    rendered.append(context.scene.render.engine)
+    except (AttributeError, ReferenceError):
+        pass
     res = {'total': total, 'parts': parts, 'draw': draw, 'tris': sum(p['tris'] for p in parts),
            'n_vis': len(vis), 'n_all': len(obs), 'mesh_mb': mb, 'mesh_polys': polys, 'undo_steps': steps,
-           'orphans': _orphans(), 'time': time.time()}
+           'orphans': _orphans(), 'time': time.time(), 'rendered': rendered,
+           'top_tris': max(parts, key=lambda p: p['tris']) if parts else None}
     res['advice'] = _advice(res)
     RESULT.clear()
     RESULT.update(res)
@@ -160,6 +176,18 @@ def _advice(r):
     if r['total'] > 0.5:
         out.append((f'Every change to these parts computes them again: {_ms(r["total"])} for all - the slowest below',
                     f'파트를 바꿀 때마다 다시 계산: 전체 {_ms(r["total"])} - 느린 순서는 아래'))
+    if r.get('rendered'):
+        eng = 'Cycles' if 'CYCLES' in r['rendered'] else r['rendered'][0].replace('BLENDER_', '').title()
+        tp = r.get('top_tris')
+        big = (f' - "{tp["name"]}" alone is {_fmt(tp["tris"])} of the {_fmt(r["tris"])} triangles'
+               if tp and tp['tris'] > 0.3 * max(r['tris'], 1) else '')
+        out.insert(0, (f'The view is Rendered ({eng}): each change sends the scene to it again ({_fmt(r["tris"])} '
+                       f'triangles){big}. Model in Solid / Material Preview, check in Rendered; or Fast (VIEW row: '
+                       f'fewer samples, half resolution) and hide the heaviest parts',
+                       f'뷰가 렌더 ({eng}) 상태: 바꿀 때마다 장면 전체 ({_fmt(r["tris"])} 삼각형) 를 렌더러에 다시 보냄'
+                       + (f' - "{tp["name"]}" 하나가 {_fmt(tp["tris"])}' if big else '')
+                       + '. 모델링은 솔리드 / 머티리얼 미리보기로, 확인할 때만 렌더; 또는 빠르게 (보기 줄: 샘플 적게, 해상도 절반) '
+                         '+ 무거운 파트 숨기기'))
     mods = sum(p['time'] for p in r['parts'])
     if r['total'] > 1.0 and mods < 0.3 * r['total']:
         big = [p for p in r['parts'] if (p.get('eval') or 0) > 0.1][:3]
@@ -195,7 +223,8 @@ def report_text(r=None):
     if not r:
         return ''
     lines = ['Mecha Lab - Scene Diagnose',
-             f'Visible parts: {r["n_vis"]} of {r["n_all"]} | compute all again: {_ms(r["total"])} | '
+             (f'View: Rendered ({", ".join(sorted(set(r["rendered"])))})' if r.get('rendered') else 'View: Solid / Material')
+             + f' | Visible parts: {r["n_vis"]} of {r["n_all"]} | compute all again: {_ms(r["total"])} | '
              f'drawing: {"%.0f ms" % r["draw"] if r["draw"] is not None else "(move the view to measure)"} | '
              f'triangles shown: {_fmt(r["tris"])}',
              f'Meshes: {_fmt(r["mesh_polys"])} faces, about {r["mesh_mb"]:.0f} MB | Undo Steps: {r["undo_steps"]} | '
