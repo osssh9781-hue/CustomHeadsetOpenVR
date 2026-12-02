@@ -17,6 +17,7 @@ import bpy
 
 RESULT = {}                  # the last diagnosis (kept for the panel while this Blender runs)
 TOP = 8                      # parts listed in the panel
+EVAL_MAX = 3000              # visible parts each computed again on their own (timed) - at most
 
 
 def _tris(me):
@@ -74,9 +75,27 @@ def diagnose(context):
         ms = sum(x[2] for x in mods)
         tris = _tris(oe.data) if o.type == 'MESH' and oe.data is not None else 0
         base = len(o.data.polygons) if o.type == 'MESH' and o.data is not None else 0
-        parts.append({'name': o.name, 'time': ms, 'mods': sorted(mods, key=lambda x: -x[2]), 'tris': tris,
-                      'base': base, 'tips': _tips(o, mods, tris, base)})
-    parts.sort(key=lambda p: (-p['time'], -p['tris']))
+        parts.append({'name': o.name, 'time': ms, 'mods': sorted([x[:3] for x in mods], key=lambda x: -x[2]),
+                      'tris': tris,
+                      'base': base, 'eval': None, 'ob': o, 'm': mods})
+    # 0.24.375 (the user's report: 4.2 s to compute all again, the modifiers only 0.1 s of it) each part computed
+    # again on its own and timed (what an update with nothing to do costs taken off): what its modifiers' timers
+    # miss shows too - drivers, constraints, a part that others hang on (its cutters, its copies)
+    base_t = []
+    for _i in range(3):
+        t1 = time.perf_counter()
+        dg.update()
+        base_t.append(time.perf_counter() - t1)
+    idle = min(base_t)
+    for p in parts[:EVAL_MAX]:
+        p['ob'].update_tag(refresh={'DATA'})
+        t1 = time.perf_counter()
+        dg.update()
+        p['eval'] = max(0.0, time.perf_counter() - t1 - idle)
+    for p in parts:
+        p['cost'] = max(p['time'], p['eval'] or 0.0)
+        p['tips'] = _tips(p.pop('ob'), p.pop('m'), p['tris'], p['base'], p['eval'])
+    parts.sort(key=lambda p: (-p['cost'], -p['tris']))
     from . import perf_view
     draw = perf_view.frame_ms()
     meshes = [m for m in bpy.data.meshes if m.users]
@@ -94,9 +113,17 @@ def diagnose(context):
     return res
 
 
-def _tips(o, mods, tris, base):
+def _tips(o, mods, tris, base, ev=None):
     """What makes this part slow, and what to do (short)."""
     tips = []
+    if base > 0 and tris == 0:
+        tips.append(('empty', ('Shows nothing after its modifiers (a cut took all of it?) - select it and check',
+                               '모디파이어 뒤에 아무것도 안 보임 (컷이 전부 잘랐나?) - 선택해서 확인')))
+    if ev is not None and ev > 0.1 and ev > 2.0 * sum(x[2] for x in mods):
+        tips.append(('own', (f'Computing it again takes {_ms(ev)} on its own, more than its modifiers - what hangs on '
+                             f'it (cutters, copies, drivers) is computed with it: hide it while you work elsewhere',
+                             f'혼자 다시 계산 {_ms(ev)} (모디파이어보다 큼 - 여기 걸린 커터 / 복사본 / 드라이버도 같이): '
+                             f'다른 곳 작업할 땐 숨기기')))
     by = {}
     for name, typ, t, m in mods:
         by.setdefault(typ, []).append((name, t, m))
@@ -133,6 +160,14 @@ def _advice(r):
     if r['total'] > 0.5:
         out.append((f'Every change to these parts computes them again: {_ms(r["total"])} for all - the slowest below',
                     f'파트를 바꿀 때마다 다시 계산: 전체 {_ms(r["total"])} - 느린 순서는 아래'))
+    mods = sum(p['time'] for p in r['parts'])
+    if r['total'] > 1.0 and mods < 0.3 * r['total']:
+        big = [p for p in r['parts'] if (p.get('eval') or 0) > 0.1][:3]
+        names = ', '.join(f'{p["name"]} {_ms(p["eval"])}' for p in big)
+        out.append((f'Modifiers are only {_ms(mods)} of it - each part timed on its own below (Blender computes all of '
+                    f'them again after an Undo)' + (f': {names}' if names else ''),
+                    f'모디파이어는 {_ms(mods)} 뿐 - 파트별 단독 시간은 아래 (되돌리기 하면 전부 다시 계산)'
+                    + (f': {names}' if names else '')))
     if r['draw'] is not None and r['draw'] > 50:
         out.append((f'Drawing the view takes {r["draw"]:.0f} ms: Fast (VIEW row) or hide the heaviest parts',
                     f'화면 그리기 {r["draw"]:.0f} ms: 빠르게 (보기 줄) 켜거나 무거운 파트 숨기기'))
@@ -168,8 +203,10 @@ def report_text(r=None):
     lines += ['* ' + a[0] for a in r['advice']]
     lines.append('')
     for p in r['parts'][:30]:
-        mods = ', '.join(f'{n} ({t_}) {_ms(s)}' for n, t_, s, _m in p['mods'][:6])
-        lines.append(f'{p["name"]}: {_ms(p["time"])}, {_fmt(p["tris"])} tris shown ({_fmt(p["base"])} faces own)'
+        mods = ', '.join(f'{n} ({t_}) {_ms(s)}' for n, t_, s in p['mods'][:6])
+        ev = f' (on its own {_ms(p["eval"])})' if p.get('eval') is not None else ''
+        lines.append(f'{p["name"]}: modifiers {_ms(p["time"])}{ev}, {_fmt(p["tris"])} tris shown '
+                     f'({_fmt(p["base"])} faces own)'
                      + (f' | {mods}' if mods else ''))
         for _k, tip in p['tips']:
             lines.append(f'    - {tip[0]}')
@@ -249,12 +286,12 @@ class MCH_OT_scene_diag_show(bpy.types.Operator):
         lay.label(text='느린 파트 (클릭 = 선택)' if ko else 'Slowest parts (click = select)')
         shown = 0
         for p in r['parts']:
-            if shown >= 12 or (p['time'] < 0.001 and p['tris'] < 100_000):
+            if shown >= 12 or (p['cost'] < 0.001 and p['tris'] < 100_000):
                 continue
             shown += 1
             b = lay.box().column(align=True)
-            top = ', '.join(f'{n} {_ms(t)}' for n, _ty, t, _m in p['mods'][:3] if t > 0.0005)
-            o = b.operator('mch.perf_part', text=f'{p["name"]}   {_ms(p["time"])}   {_fmt(p["tris"])} tris'
+            top = ', '.join(f'{n} {_ms(t)}' for n, _ty, t in p['mods'][:3] if t > 0.0005)
+            o = b.operator('mch.perf_part', text=f'{p["name"]}   {_ms(p["cost"])}   {_fmt(p["tris"])} tris'
                            + (f'   ({top})' if top else ''), emboss=True)
             o.name, o.action = p['name'], 'SELECT'
             for _k, tip in p['tips']:
@@ -296,10 +333,10 @@ def rows(b, context, sx, sw):
     for a in r['advice']:
         b.note(('note', a[1] if ko else a[0], False, None, None, None, True), sx, sw)
     for p in r['parts'][:TOP]:
-        if p['time'] < 0.001 and p['tris'] < 100_000:
+        if p['cost'] < 0.001 and p['tris'] < 100_000:
             continue
         top = p['mods'][0] if p['mods'] else None
-        label = f'{p["name"]}  {_ms(p["time"])}' + (f' · {top[0]} {_ms(top[2])}' if top and top[2] > 0.0005 else '') \
+        label = f'{p["name"]}  {_ms(p["cost"])}' + (f' · {top[0]} {_ms(top[2])}' if top and top[2] > 0.0005 else '') \
             + f' · {_fmt(p["tris"])}'
         b.place_row([mu._cell('tbtn', label, ('op', 'mch.perf_part', {'name': p['name'], 'action': 'SELECT'}))],
                     sx, sw, columns=1)

@@ -48,7 +48,7 @@ check(f'{r}: measured {res["n_vis"]} visible parts, compute all {res["total"] * 
       r == {'FINISHED'} and names[0] == 'Heavy' and names.index('Cutty') < names.index('Light')
       and res['parts'][0]['time'] > 0.005)
 hp = res['parts'][0]
-check(f'each modifier timed (Heavy: {[(n, round(t * 1000, 1)) for n, _t, t, _m in hp["mods"]]}), its triangles '
+check(f'each modifier timed (Heavy: {[(n, round(t * 1000, 1)) for n, _t, t in hp["mods"]]}), its triangles '
       f'({hp["tris"]:,} shown, {hp["base"]:,} its own)', hp['mods'][0][0] == 'Remesh' and hp['tris'] > 50_000
       and hp['base'] < 1000)
 cp = next(p for p in res['parts'] if p['name'] == 'Cutty')
@@ -74,4 +74,29 @@ rows, _h = mech_shader_ui.hdri_content(C, 0, 280, 1.0)
 labels = [getattr(i, 'label', '') for i in rows]
 check(f'the Render page: the Scene Diagnose button, Copy Report, the slowest part ({[l for l in labels if "Heavy" in l][:1]})',
       'Scene Diagnose' in labels and 'Copy Report' in labels and any(l.startswith('Heavy') for l in labels))
+# 0.24.375 (the user's report: 4.2 s in all, the modifiers 0.1 s of it) a big mesh with no modifiers: timed on its own
+big = add('cube', 'BigMesh', (0, 6, 0))
+import bmesh
+bm = bmesh.new()
+bmesh.ops.create_uvsphere(bm, u_segments=1000, v_segments=500, radius=1.0)
+bm.to_mesh(big.data)
+bm.free()
+emp = add('cube', 'Emptied', (0, 9, 0))
+cutter = add('cube', 'Eater', (0, 9, 0))
+cutter.scale = (3, 3, 3)
+cutter.hide_set(True)
+bo = emp.modifiers.new('Eat', 'BOOLEAN')
+bo.object = cutter
+bo.operation = 'DIFFERENCE'
+sd.diagnose(C)
+res = sd.RESULT
+bp = next(p for p in res['parts'] if p['name'] == 'BigMesh')
+ep = next(p for p in res['parts'] if p['name'] == 'Emptied')
+check(f'every visible part timed on its own too (BigMesh {(bp["eval"] or 0) * 1000:.1f} ms, Heavy '
+      f'{(res["parts"][0]["eval"] or 0) * 1000:.0f} ms with its Remesh {res["parts"][0]["time"] * 1000:.0f} ms)',
+      all(p['eval'] is not None for p in res['parts']) and res['parts'][0]['name'] == 'Heavy'
+      and res['parts'][0]['eval'] > 0.5 * res['parts'][0]['time'])
+check(f'a part a cut took all of: said ({[t[0] for t in ep["tips"]]})', any(k == 'empty' for k, _t in ep['tips']))
+txt = sd.report_text()
+check('the report: each part\'s own time beside its modifiers\' (on its own ...)', 'on its own' in txt)
 summary()
