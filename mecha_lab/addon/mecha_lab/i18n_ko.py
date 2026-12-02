@@ -1254,6 +1254,7 @@ KO = {
     'Belt: factory settings': '벨트: 초기 설정',
     'Belts': '벨트',
     'Bend': '벤드',
+    'Enter: Apply Cut (the selected bolts, or every live one)': 'Enter: 파기 확정 (선택한 볼트, 없으면 라이브 볼트 전부)',
     'Real + Ungroup': '리얼 + 그룹 해제',
     'Scene Diagnose': '씬 진단',
     'Copy Report': '보고서 복사',

@@ -233,6 +233,12 @@ def apply_cut(context, bolt):
     return True
 
 
+def live(context, bolt):
+    """The bolt's pocket is still a live Boolean on its part."""
+    tgt = target_of(context, bolt)
+    return tgt is not None and tgt.modifiers.get(_mod_name(bolt)) is not None
+
+
 def ray_hit(context, origin, direction, want_bolt=False):
     """The first mesh hit, bolts / pockets' cutters looked through (``want_bolt``: the first bolt hit)."""
     from . import target_rules
@@ -339,12 +345,22 @@ class MCH_OT_bolt_apply(bpy.types.Operator):
     bl_idname = 'mch.bolt_apply'
     bl_label = 'Apply Cut'
     bl_options = {'REGISTER', 'UNDO'}
+    # 0.24.378 (user: "볼트 인서트도 엔터 누르면 어플라이 되게") Enter in the tool: the selected bolts, or with none
+    # of them selected every bolt whose pocket is still live
+    every: bpy.props.BoolProperty(default=False, options={'SKIP_SAVE', 'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
 
     def execute(self, context):
-        bs = selected_bolts(context)
+        bs = [b for b in selected_bolts(context) if live(context, b)]
+        if not bs and self.every:
+            bs = [o for o in context.scene.objects if is_bolt(o) and live(context, o)]
         n = sum(1 for b in bs if apply_cut(context, b))
         if not n:
-            self.report({'WARNING'}, 'Apply Cut: select bolts with a live pocket')
+            self.report({'WARNING'}, 'Apply Cut: no bolt with a live pocket' if self.every else
+                        'Apply Cut: select bolts with a live pocket')
             return {'CANCELLED'}
         self.report({'INFO'}, f'{n} pocket(s) cut')
         return {'FINISHED'}
@@ -380,6 +396,7 @@ def draw(layout, context):
     box = layout.box()
     box.label(text='Bolt Insert')
     box.label(text='Click a surface: a bolt in a pocket   Alt + click: remove', icon='MOUSE_LMB')
+    box.label(text='Enter: Apply Cut (the selected bolts, or every live one)', icon='EVENT_RETURN')
     box.row(align=True).prop(st, 'head', expand=True)
     c = box.column(align=True)
     for k in ('size', 'head_height', 'shank_d', 'shank_len'):
@@ -418,6 +435,9 @@ def draw(layout, context):
 TOOL_KEYMAP = (
     ('mch.bolt_insert', {'type': 'LEFTMOUSE', 'value': 'CLICK'}, None),
     ('mch.bolt_insert', {'type': 'LEFTMOUSE', 'value': 'CLICK', 'alt': True}, {'properties': [('remove', True)]}),
+    # 0.24.378 Enter: the pockets made real (the selected bolts, or every live one)
+    ('mch.bolt_apply', {'type': 'RET', 'value': 'PRESS'}, {'properties': [('every', True)]}),
+    ('mch.bolt_apply', {'type': 'NUMPAD_ENTER', 'value': 'PRESS'}, {'properties': [('every', True)]}),
 )
 
 
@@ -429,7 +449,7 @@ class MCH_TOOL_bolt(bpy.types.WorkSpaceTool):
     bl_label = 'Bolt Insert'
     bl_description = ('Click a surface: a round pocket cut there (Plain / Chamfer / Bevel rim) and a bolt set in it '
                       '(Hex / Round / Socket, threaded).\nThe sliders change the selected bolts live; Alt + click '
-                      'removes one')
+                      'removes one; Enter: Apply Cut (the selected bolts, or every live one)')
     bl_icon = 'ops.generic.select'
     bl_widget = None
     bl_keymap = TOOL_KEYMAP
