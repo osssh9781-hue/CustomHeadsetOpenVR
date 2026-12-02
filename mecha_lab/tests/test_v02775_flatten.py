@@ -94,4 +94,50 @@ check('the Layers panel: "Real + Ungroup" beside Work Scene', any(getattr(i, 'la
                                                                   for i in rows))
 r = bpy.ops.mch.flatten()
 check(f'again: nothing left to do, said ({r})', r == {'CANCELLED'})
+# 0.24.379 (user's file: "메이크 리얼 해도 안 돼" - 166 parts emptied) a part in an instanced collection mirrored (Bisect)
+# about a pivot outside it: made real elsewhere it must still look as the instance did
+fresh()
+mecha_lab.register()
+S = C.scene
+pivot = bpy.data.objects.new('World Pivot', None)
+S.collection.objects.link(pivot)
+kit = bpy.data.collections.new('MirrorKit')
+S.collection.children.link(kit)
+bpy.ops.mesh.primitive_cube_add(size=0.6, location=(0.5, 0, 0))
+half = C.active_object
+for col in list(half.users_collection):
+    col.objects.unlink(half)
+kit.objects.link(half)
+mm = half.modifiers.new('MCH_Mirror', 'MIRROR')
+mm.mirror_object = pivot
+mm.use_bisect_axis[0] = True
+S.collection.children.unlink(kit)                    # (the kit only shown through its instances, as in the file)
+inst2 = bpy.data.objects.new('KitAway', None)
+inst2.instance_type = 'COLLECTION'
+inst2.instance_collection = kit
+inst2.location = (0, 6, 0)
+S.collection.objects.link(inst2)
+C.view_layer.update()
+
+
+def shown():
+    dg = C.evaluated_depsgraph_get()
+    out = []
+    for i in dg.object_instances:
+        if i.object.type == 'MESH':
+            me = i.object.data
+            ws = [i.matrix_world @ v.co for v in me.vertices]
+            out.append((len(me.polygons), round(min(w.x for w in ws), 4), round(max(w.x for w in ws), 4),
+                        round(min(w.y for w in ws), 4)))
+    return sorted(out)
+
+
+a_ = shown()
+for o in list(C.selected_objects):
+    o.select_set(False)
+r = bpy.ops.mch.flatten()
+b_ = shown()
+check(f'a part mirrored (Bisect) about a pivot outside the instance: made real it looks as it did ({a_} -> {b_}), '
+      f'its mirror pointed at a moved copy of the pivot', r == {'FINISHED'} and a_ == b_ and a_
+      and any(o.name.startswith('World Pivot (real)') for o in S.objects))
 summary()

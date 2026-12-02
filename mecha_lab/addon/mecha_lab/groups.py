@@ -1775,11 +1775,13 @@ def flatten(context, objs=None):
             o.hide_set(False)
             o.select_set(True)
         vl.objects.active = insts[0]
+        seen = _instance_sources(context, insts)
         with context.temp_override(selected_objects=insts, selected_editable_objects=insts, active_object=insts[0],
                                    object=insts[0]):
             bpy.ops.object.duplicates_make_real(use_base_parent=False, use_hierarchy=True)
         made = [o for o in scene.objects if o not in before]
         out['made'] = len(made)
+        out['refs'] = _carry_refs(made, seen, before)
         out['instances'] = len(insts)
         for o in insts:                                # (the empty that held it: nothing to hold now)
             for c in list(o.children):
@@ -1804,6 +1806,86 @@ def flatten(context, objs=None):
     except (AttributeError, ReferenceError, RuntimeError):
         pass
     return out
+
+
+def _instance_sources(context, insts):
+    """[(the instanced object, its matrix as shown)] of what ``insts`` show (nested ones too) - before they are made
+    real, to know each new object's source and the instance's transform."""
+    names = {o.name for o in insts}
+    out = []
+    dg = context.evaluated_depsgraph_get()
+    for i in dg.object_instances:
+        if not i.is_instance or i.object is None:
+            continue
+        top = i.parent.original if i.parent is not None else None
+        if top is None or top.name not in names:
+            continue
+        out.append((i.object.original, i.matrix_world.copy()))
+    return out
+
+
+_OB_PROPS = {}
+
+
+def _object_props(m):
+    """The modifier's properties that point at an object (Mirror Object, a Boolean's cutter, ...)."""
+    key = m.bl_rna.identifier
+    if key not in _OB_PROPS:
+        _OB_PROPS[key] = [p.identifier for p in m.bl_rna.properties
+                          if p.type == 'POINTER' and getattr(p.fixed_type, 'identifier', '') == 'Object']
+    return _OB_PROPS[key]
+
+
+def _carry_refs(made, seen, before):
+    """(user's file: Make Instances Real emptied 166 parts) a new object's modifier that points outside the
+    instance - its Mirror Object a World Pivot in the scene - was worked out where the source part is; made real
+    elsewhere it mirrored about the old place (Bisect cut all of it away).  Each such object gets a copy moved as the
+    instance moved the part (one per object and instance, its look kept), pointed at instead.  Returns how many."""
+    made_set = set(made)
+    cache = {}
+    n = 0
+    for o in made:
+        if o.type not in {'MESH', 'CURVE'} or not len(o.modifiers):
+            continue
+        src = None
+        best = 1e9
+        for s_, mw in seen:
+            if getattr(s_, 'data', None) is not o.data:
+                continue
+            d = sum(abs(a - b) for ra, rb in zip(mw, o.matrix_world) for a, b in zip(ra, rb))
+            if d < best:
+                src, best = s_, d
+        if src is None or best > 1e-3:
+            continue
+        M = o.matrix_world @ src.matrix_world.inverted_safe()
+        if sum(abs(a - b) for ra, rb in zip(M, Matrix.Identity(4)) for a, b in zip(ra, rb)) < 1e-6:
+            continue
+        for m in o.modifiers:
+            for pname in _object_props(m):
+                r = getattr(m, pname, None)
+                if r is None or r in made_set or r not in before:
+                    continue
+                key = (r.name, tuple(round(v, 5) for row in M for v in row))
+                r2 = cache.get(key)
+                if r2 is None:
+                    r2 = r.copy()
+                    r2.name = f'{r.name} (real)'
+                    r2.parent = None
+                    for c in o.users_collection:
+                        c.objects.link(r2)
+                    r2.matrix_world = M @ r.matrix_world
+                    try:
+                        r2.hide_set(r.hide_get())
+                    except RuntimeError:
+                        pass
+                    r2.hide_viewport, r2.hide_render = r.hide_viewport, r.hide_render
+                    cache[key] = r2
+                try:
+                    setattr(m, pname, r2)
+                    n += 1
+                except (AttributeError, TypeError):
+                    pass
+    return n
 
 
 class MCH_OT_flatten(bpy.types.Operator):
