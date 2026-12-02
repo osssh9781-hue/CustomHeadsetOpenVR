@@ -353,6 +353,15 @@ def content(context, x, width, k):
         for i, (label, action, ok) in enumerate(cells3):
             out.append(Item('tbtn', x + i * (cw3 + GAP * k), y, cw3, ROW * k, label, '', False, ok, action))
         y -= GAP * k
+    try:                                     # 0.24.382 (user: "선택한 것들의 카메라를 한 번에 켜게")
+        cells4 = render_hidden.toolbar_cells2(context)
+    except (NameError, AttributeError, ReferenceError, RuntimeError):
+        cells4 = []
+    if cells4:
+        y -= ROW * k
+        for label, action, ok in cells4:
+            out.append(Item('tbtn', x, y, width, ROW * k, label, '', False, ok, action))
+        y -= GAP * k
     try:                                     # 0.24.59 ZBrush's Active / Total Points Count
         from . import point_counts
         act, tot = point_counts(context)

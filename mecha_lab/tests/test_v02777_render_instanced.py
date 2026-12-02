@@ -47,4 +47,20 @@ check('one you turned off yourself (no mark): left off', orig.hide_render)
 orig.hide_render = False
 n = rh.no_render(C)
 check(f'the Hidden: No Render button: the original left alone, {n} turned off', not orig.hide_render and n == 0)
+# 0.24.382 (user: "뷰포트에서 내가 선택한 것들의 카메라를 한 번에 켜게") Render Selected
+orig.hide_render = True
+plain.hide_set(False)
+plain.hide_render = True
+for o in list(C.selected_objects):
+    o.select_set(False)
+inst.select_set(True)
+plain.select_set(True)
+C.view_layer.objects.active = plain
+from mecha_lab import layers_panel  # noqa: E402
+rows, _h = layers_panel.content(C, 0, 260, 1.0)
+lab = [i.label for i in rows if i.label.startswith('Render Selected')]
+check(f'the Layers window: {lab} (2 off: the plain part and what the selected instance shows)', lab == ['Render Selected (2)'])
+r = bpy.ops.mch.render_selected()
+check(f'Render Selected ({r}): the selected part and the selected instance\'s original render again',
+      r == {'FINISHED'} and not plain.hide_render and not orig.hide_render and not plain.get(rh.MARK))
 summary()

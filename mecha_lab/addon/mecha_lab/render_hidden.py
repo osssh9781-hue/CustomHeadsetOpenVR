@@ -241,7 +241,80 @@ def toolbar_cells(context):
             (f'Render Again ({back})', ('op', 'mch.render_again', {}), back > 0)]
 
 
-CLASSES = (MCH_OT_hidden_auto, MCH_OT_hidden_no_render, MCH_OT_render_again)
+def toolbar_cells2(context):
+    """0.24.382 a row of its own: the selected ones' cameras on."""
+    n = selected_off(context)
+    return [(f'Render Selected ({n})', ('op', 'mch.render_selected', {}), n > 0)]
+
+
+def _with_shown(objs):
+    """``objs`` and, for a collection instance among them, every object it shows (nested ones too)."""
+    out, seen = [], set()
+
+    def add(o):
+        if o.name in seen:
+            return
+        seen.add(o.name)
+        out.append(o)
+        if o.instance_type == 'COLLECTION' and o.instance_collection is not None:
+            walk(o.instance_collection)
+
+    done = set()
+
+    def walk(coll):
+        if coll.name in done:
+            return
+        done.add(coll.name)
+        for o in coll.objects:
+            add(o)
+        for ch in coll.children:
+            walk(ch)
+    for o in objs:
+        add(o)
+    return out
+
+
+def render_on(objs):
+    """0.24.382 (user: "뷰포트에서 내가 선택한 것들의 카메라를 한 번에 켜게") the cameras of ``objs`` on - an instance's
+    shown objects too (an instance renders only what its originals let render).  Returns how many were off."""
+    n = 0
+    for o in _with_shown(objs):
+        try:
+            if o.hide_render:
+                o.hide_render = False
+                n += 1
+            if o.get(MARK):
+                del o[MARK]
+        except (AttributeError, ReferenceError):
+            pass
+    return n
+
+
+def selected_off(context):
+    try:
+        return sum(1 for o in _with_shown(list(context.selected_objects)) if o.hide_render)
+    except (AttributeError, ReferenceError):
+        return 0
+
+
+class MCH_OT_render_selected(bpy.types.Operator):
+    """Turn the selected objects' cameras on (back in F12, the Rendered view and Quick Render) - a collection
+    instance's shown parts too"""
+    bl_idname = 'mch.render_selected'
+    bl_label = 'Render Selected'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(getattr(context, 'selected_objects', None))
+
+    def execute(self, context):
+        n = render_on(list(context.selected_objects))
+        self.report({'INFO'}, f'Render on: {n} object(s)' if n else 'The selected ones render already')
+        return {'FINISHED'}
+
+
+CLASSES = (MCH_OT_hidden_auto, MCH_OT_hidden_no_render, MCH_OT_render_again, MCH_OT_render_selected)
 
 
 def register():
