@@ -1,0 +1,50 @@
+"""0.24.381 (user's file, an arm made of collection instances: "이 팔 도대체 왜 렌더가 안 돼?"): the originals' eyes were
+off (to see only the instances) and Auto turned their cameras off - which takes them out of the instances' render
+too.  An original a collection instance shows is never turned off (Auto, Hidden: No Render), and one turned off
+before is put back; an ordinary part with its eye off is still left out of renders."""
+import bpy
+from _harness import check, fresh, summary
+
+import mecha_lab
+from mecha_lab import render_hidden as rh
+
+fresh()
+mecha_lab.register()
+C = bpy.context
+S = C.scene
+kit = bpy.data.collections.new('ArmKit')
+S.collection.children.link(kit)
+bpy.ops.mesh.primitive_cube_add(location=(0, 0, 0))
+orig = C.active_object
+orig.name = 'ArmPart'
+for c in list(orig.users_collection):
+    c.objects.unlink(orig)
+kit.objects.link(orig)
+inst = bpy.data.objects.new('ArmInstance', None)
+inst.instance_type = 'COLLECTION'
+inst.instance_collection = kit
+inst.location = (3, 0, 0)
+S.collection.objects.link(inst)
+bpy.ops.mesh.primitive_cube_add(location=(-3, 0, 0))
+plain = C.active_object
+plain.name = 'PlainPart'
+S.mch_hidden_auto = True
+rh.sync(S, C.view_layer, first=True)
+orig.hide_set(True)
+plain.hide_set(True)
+rh._on_update(S, None, force=True)
+check(f'eyes off: the instance\'s original keeps its camera ({not orig.hide_render}), the plain part is out of renders '
+      f'({plain.hide_render})', not orig.hide_render and plain.hide_render and plain.get(rh.MARK))
+# a file from before: the original turned off (marked) - put back
+orig.hide_render = True
+orig[rh.MARK] = 1
+rh._on_update(S, None, force=True)
+check('an original turned off before (marked): back in the render, the mark gone', not orig.hide_render
+      and not orig.get(rh.MARK))
+orig.hide_render = True                                 # (yours: not marked - left as it is)
+rh._on_update(S, None, force=True)
+check('one you turned off yourself (no mark): left off', orig.hide_render)
+orig.hide_render = False
+n = rh.no_render(C)
+check(f'the Hidden: No Render button: the original left alone, {n} turned off', not orig.hide_render and n == 0)
+summary()

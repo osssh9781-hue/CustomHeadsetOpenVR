@@ -29,8 +29,35 @@ def eye_off(ob):
         return False
 
 
+def instanced(scene):
+    """0.24.381 (user: "이 팔 도대체 왜 렌더가 안 돼?") names of the objects a collection instance in the scene shows
+    (nested instances too).  Their eye off only hides the original - the instance still shows them - but their
+    camera off takes them out of the instance's render too: never turned off here, and put back if they were."""
+    out = set()
+    seen = set()
+
+    def walk(coll):
+        if coll is None or coll.name in seen:
+            return
+        seen.add(coll.name)
+        for o in coll.objects:
+            out.add(o.name)
+            if o.instance_type == 'COLLECTION':
+                walk(o.instance_collection)
+        for ch in coll.children:
+            walk(ch)
+    try:
+        for o in scene.objects:
+            if o.instance_type == 'COLLECTION' and o.instance_collection is not None:
+                walk(o.instance_collection)
+    except (ReferenceError, AttributeError):
+        pass
+    return out
+
+
 def hidden_parts(context):
-    return [o for o in context.view_layer.objects if o.type in KINDS and eye_off(o)]
+    shown = instanced(context.scene)
+    return [o for o in context.view_layer.objects if o.type in KINDS and eye_off(o) and o.name not in shown]
 
 
 def turned_off(scene=None):
@@ -99,7 +126,8 @@ def sync(scene, view_layer, first=False):
     _LAST[key] = now
     if before is None:                                # (the first look after loading: what is hidden now)
         before = set()
-    went_off, came_on = now - before, before - now
+    shown = instanced(scene)
+    went_off, came_on = now - before - shown, before - now
     obs = bpy.data.objects
     _BUSY[0] = True
     try:
@@ -108,8 +136,8 @@ def sync(scene, view_layer, first=False):
             if o is not None and not o.hide_render:
                 o.hide_render = True
                 o[MARK] = 1
-        for n in came_on:
-            o = obs.get(n)
+        for n in came_on | {n for n in shown if n in obs and obs[n].get(MARK)}:
+            o = obs.get(n)                            # (0.24.381 and an instance's original this had turned off)
             if o is not None and o.get(MARK):
                 o.hide_render = False
                 del o[MARK]
