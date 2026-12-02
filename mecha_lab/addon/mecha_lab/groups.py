@@ -1699,7 +1699,157 @@ class MCH_PT_groups(bpy.types.Panel):
         draw_list(self.layout, context)
 
 
-CLASSES = (MCH_OT_group_view_pick, MCH_OT_group, MCH_OT_group_action, MCH_OT_duplicate, MCH_OT_group_repeat, MCH_OT_group_box_eye, MCH_OT_group_boxes_all,
+
+# --- 0.24.377 Flatten: every instance real, every group gone ------------------------------------------------------
+
+def _special_instance(o):
+    """A collection instance another Mecha Lab feature runs (Work Scene's stand-in, a Light Copy): left as it is."""
+    try:
+        from . import work_scene, light_copies
+        return bool(o.get(work_scene.OF) or o.get(light_copies.INST))
+    except (ImportError, AttributeError):
+        return False
+
+
+def _depth(g):
+    n, o = 0, g.parent
+    while o is not None:
+        n += 1 if is_group(o) else 0
+        o = o.parent
+    return n
+
+
+def flatten(context, objs=None):
+    """(user: "메이크 인스턴스 리얼이랑 그룹 한 거 한 번에 없애 주는 거") ``objs`` (or the whole scene): every
+    repetition made real and every group ungrouped (its parts back in their collections, handle gone), then every
+    collection instance made real (Blender's Make Instances Real, its hierarchy kept) and the empty that held it
+    removed.  Work Scene's stand-in and Light Copies are left (their own features run them).  Returns a dict of
+    counts."""
+    scene = context.scene
+    out = dict(groups=0, parts=0, copies=0, instances=0, made=0, skipped=0)
+    if objs is None:
+        pool = set(scene.objects)
+    else:
+        pool = set()
+        for o in objs:
+            pool.add(o)
+            p = o
+            while p is not None:                       # (the groups it is in, out to the outermost)
+                if is_group(p):
+                    pool.add(p)
+                p = p.parent
+            g = group_of(o)
+            if g is not None:
+                pool.add(g)
+    names = {o.name for o in pool}
+    for _round in range(64):                           # (nested groups: outermost first, again till none)
+        gs = sorted([o for o in scene.objects if o.name in names and is_group(o)], key=_depth)
+        if not gs:
+            break
+        g = gs[0]
+        if repeat_mode(g) != 'OFF':
+            made = make_real(context, g)
+            out['copies'] += made
+            coll = collection_of(g)
+            if coll is not None:                       # (the copies are parts now: in scope of what is flattened)
+                names |= {o.name for o in coll.objects}
+        coll = collection_of(g)
+        if coll is not None:
+            names |= {o.name for o in coll.all_objects}
+        names.discard(g.name)
+        out['parts'] += ungroup(context, g)
+        out['groups'] += 1
+    insts = [o for o in scene.objects if o.name in names and o.type == 'EMPTY' and o.instance_type == 'COLLECTION'
+             and o.instance_collection is not None and o.library is None]
+    keep = [o for o in insts if _special_instance(o)]
+    insts = [o for o in insts if o not in keep]
+    out['skipped'] = len(keep)
+    if insts:
+        vl = context.view_layer
+        before = set(scene.objects)
+        was_sel = [o for o in context.selected_objects]
+        act = vl.objects.active
+        for o in was_sel:
+            o.select_set(False)
+        for o in insts:
+            o.hide_set(False)
+            o.select_set(True)
+        vl.objects.active = insts[0]
+        with context.temp_override(selected_objects=insts, selected_editable_objects=insts, active_object=insts[0],
+                                   object=insts[0]):
+            bpy.ops.object.duplicates_make_real(use_base_parent=False, use_hierarchy=True)
+        made = [o for o in scene.objects if o not in before]
+        out['made'] = len(made)
+        out['instances'] = len(insts)
+        for o in insts:                                # (the empty that held it: nothing to hold now)
+            for c in list(o.children):
+                mw = c.matrix_world.copy()
+                c.parent = o.parent
+                c.matrix_world = mw
+            bpy.data.objects.remove(o, do_unlink=True)
+        for o in made:
+            o.select_set(False)
+        for o in was_sel:
+            try:
+                o.select_set(True)
+            except ReferenceError:
+                pass
+        try:
+            if act is not None and act.name in scene.objects:
+                vl.objects.active = act
+        except ReferenceError:
+            pass
+    try:
+        tidy_handles(scene)
+    except (AttributeError, ReferenceError, RuntimeError):
+        pass
+    return out
+
+
+class MCH_OT_flatten(bpy.types.Operator):
+    """Make every instance real and take every group apart, at once - the selected (and the groups they are in), or
+    with nothing selected the whole scene: group repetitions made real copies, groups ungrouped (parts back in their
+    collections, handles gone), collection instances made real objects (Work Scene and Light Copies are left)"""
+    bl_idname = 'mch.flatten'
+    bl_label = 'Real + Ungroup'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        if not context.selected_objects:               # (the whole scene: asked first)
+            from . import i18n
+            ko = i18n.lang() == 'KO'
+            ng = sum(1 for o in context.scene.objects if is_group(o))
+            ni = sum(1 for o in context.scene.objects if o.type == 'EMPTY' and o.instance_type == 'COLLECTION'
+                     and o.instance_collection is not None and not _special_instance(o))
+            msg = (f'씬 전체: 그룹 {ng} 개 해제, 인스턴스 {ni} 개 실제 오브젝트로 (되돌리기 가능)' if ko else
+                   f'The whole scene: {ng} group(s) ungrouped, {ni} instance(s) made real (Undo brings them back)')
+            try:
+                return context.window_manager.invoke_confirm(
+                    self, event, title='리얼 + 그룹 해제' if ko else 'Real + Ungroup', message=msg,
+                    confirm_text='실행' if ko else 'Do it', icon='WARNING')
+            except TypeError:                          # (an older Blender: no title / message)
+                return context.window_manager.invoke_confirm(self, event)
+        return self.execute(context)
+
+    def execute(self, context):
+        objs = list(context.selected_objects) or None
+        r = flatten(context, objs)
+        if not (r['groups'] or r['instances']):
+            self.report({'INFO'}, 'No groups or instances ' + ('in the selection' if objs else 'in the scene')
+                        + (f' ({r["skipped"]} Work Scene / Light Copy left)' if r['skipped'] else ''))
+            return {'CANCELLED'}
+        msg = (f'{"Selection" if objs else "Scene"}: {r["groups"]} group(s) ungrouped ({r["parts"]} parts'
+               + (f', {r["copies"]} repetition copies made real' if r['copies'] else '') + ')'
+               + (f', {r["instances"]} instance(s) made real ({r["made"]} objects)' if r['instances'] else '')
+               + (f'; {r["skipped"]} Work Scene / Light Copy left' if r['skipped'] else ''))
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+CLASSES = (MCH_OT_group_view_pick, MCH_OT_group, MCH_OT_group_action, MCH_OT_flatten, MCH_OT_duplicate, MCH_OT_group_repeat, MCH_OT_group_box_eye, MCH_OT_group_boxes_all,
            MCH_OT_group_toggle_collapse, MCH_OT_group_rename, MCH_OT_group_pick, MCH_PT_groups)
 
 

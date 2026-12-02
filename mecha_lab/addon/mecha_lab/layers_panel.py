@@ -333,6 +333,9 @@ def content(context, x, width, k):
         cells2 = work_scene.toolbar_cells(context)
     except (ImportError, AttributeError, ReferenceError):
         cells2 = []
+    # 0.24.377 (user: "메이크 인스턴스 리얼이랑 그룹 한 거 한 번에 없애 주는 거") beside Work Scene
+    cells2 = list(cells2) + [('Real + Ungroup', ('op', 'mch.flatten', {}),
+                              getattr(context, 'mode', 'OBJECT') == 'OBJECT')]
     if cells2:
         cw2 = (width - GAP * k * (len(cells2) - 1)) / len(cells2)
         y -= ROW * k
