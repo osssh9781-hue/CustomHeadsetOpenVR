@@ -1755,7 +1755,8 @@ def flatten(context, objs=None):
                 names |= {o.name for o in coll.objects}
         coll = collection_of(g)
         if coll is not None:
-            names |= {o.name for o in coll.all_objects}
+            from . import live_ref
+            names |= {o.name for o in live_ref.deep_objects(coll)}
         names.discard(g.name)
         out['parts'] += ungroup(context, g)
         out['groups'] += 1

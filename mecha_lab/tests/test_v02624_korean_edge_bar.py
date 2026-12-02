@@ -38,26 +38,35 @@ d = base_mesh.scene_defaults(C)
 d.profile, d.bevel_sides, d.bevel_link = 'BEVEL', 'TOP', True
 
 
+# 0.24.380 (user: "한쪽은 왼쪽 아래, 한쪽은 오른쪽 패널 - 합쳐 줘") all of it in the right panel now, none in the bar
+from mecha_lab import side_panel  # noqa: E402
+
+
 def edge_cells():
-    return [c for _t, cells in top_bar.edge_groups(C, 'BASE') for c in cells]
+    side_panel._CACHE['key'] = None
+    rows, _h = side_panel.content(C, 'BASE', 0, 300, 1.0)
+    return [dict(kind=i.kind, label=i.label) for i in rows]
 
 
+check('none of it in the bar any more (Flat / Chamfer / Bevel, sides, widths)', top_bar.edge_groups(C, 'BASE') == [])
 cells = edge_cells()
 labels = [c['label'] for c in cells]
-check(f'Base Mesh, Bevel: the sides are buttons, always there ({labels}) - no closed list',
-      all(x in labels for x in ('Top', 'Bottom', 'Both', 'Off')) and not any(c['kind'] == 'drop' for c in cells)
+check(f'Base Mesh, Bevel, in the right panel: the profile, the sides as buttons always there, width, segments ({labels})',
+      all(x in labels for x in ('Flat', 'Chamfer', 'Bevel', 'Top Only', 'Bottom Only', 'Both Sides', 'None'))
+      and not any(c['kind'] == 'drop' and c['label'] in {'Top Only', 'Bevel Sides'} for c in cells)
       and 'Width' in labels and 'Segments' in labels)
 d.bevel_sides = 'BOTH'
 l1 = [c['label'] for c in edge_cells()]
 d.bevel_link = False
 l2 = [c['label'] for c in edge_cells()]
-check(f'Both: a Same switch; off -> the top and the bottom each their own width and segments ({l2[-5:]})',
-      'Same' in l1 and 'Width' in l1 and all(x in l2 for x in ('Top W', 'Top Segs', 'Bottom W', 'Bottom Segs')))
+check(f'Both: a Same switch; off -> the top and the bottom each their own width and segments, all in one place',
+      'Same Top / Bottom' in l1 and 'Width' in l1
+      and all(x in l2 for x in ('Top Width', 'Top Segments', 'Bottom Width', 'Bottom Segments')))
 d.profile = 'CHAMFER'
 l3 = [c['label'] for c in edge_cells()]
-check(f'Chamfer: widths only ({l3[-3:]})', 'Top W' in l3 and 'Bottom W' in l3 and 'Top Segs' not in l3)
+check(f'Chamfer: widths only', 'Top Width' in l3 and 'Bottom Width' in l3 and 'Top Segments' not in l3)
 d.bevel_sides = 'NONE'
-check('Off: no width cells', not any(c['kind'] == 'mini' for c in edge_cells()))
+check('Off: no width cells', not any('Width' in c['label'] or 'Segments' in c['label'] for c in edge_cells()))
 d.bevel_sides, d.bevel_link, d.profile = 'TOP', True, 'BEVEL'
 # the number cells of the top bar drag finely
 coarse = quick_hud.drag_value(d, 'bevel_width', 0.05, 10, px=130) - 0.05

@@ -130,12 +130,16 @@ check('... GN Edge on: its Split Sides choice, the per-side finishes go', any(i.
 cut.gn_finish, cut.side_b_finish = 'NONE', 'NONE'
 S.mch_base.profile = 'BEVEL'
 it = bar('BASE')
-check('Base Mesh: EDGE Flat / Chamfer / Bevel + sides, width, segments', 'Edge' in groups('BASE')
-      and {'bevel_width', 'bevel_segments'} <= {i.prop for i in it if i.kind == 'mini'}
-      and {'Top', 'Bottom', 'Both', 'Off'} <= {i.label for i in it if i.kind == 'seg' and i.prop == 'bevel_sides'})   # 0.24.212 buttons, no closed list
-flat = next(i for i in it if i.kind == 'seg' and i.label == 'Flat' and i.action and i.action[0] == 'op')
+# 0.24.380 (user: "합쳐 줘") Base Mesh's edge bevel all in the right panel now (test_v02624), not in the bar
+from mecha_lab import side_panel as _sp  # noqa: E402
+_sp._CACHE['key'] = None
+_rows, _h = _sp.content(CTX, 'BASE', 0, 300, 1.0)
+check('Base Mesh: the edge bevel left the bar (Flat / Chamfer / Bevel, sides, widths: the right panel)',
+      'Edge' not in groups('BASE') and not any(getattr(i, 'prop', '') in {'bevel_width', 'bevel_sides'} for i in it)
+      and {'Flat', 'Chamfer', 'Bevel', 'Width'} <= {i.label for i in _rows})
+flat = next(i for i in _rows if i.label == 'Flat' and i.action and i.action[0] == 'op')
 ub.run(CTX, flat)
-check('... Flat from the bar: the base mesh profile flat', S.mch_base.profile == 'FLAT')
+check('... Flat from the panel: the base mesh profile flat', S.mch_base.profile == 'FLAT')
 check('Creature Base Mesh: no edge bevel group (Puff / Ridge / Pillow)', 'Edge' not in groups('CBASE'))
 check('Box Hide / Plate: no edge group', 'GN Edge' not in groups('HIDE') and 'Edge' not in groups('PLATE'))
 

@@ -77,6 +77,13 @@ for name, was in before.items():
     ca = collections.Counter(json.dumps(x, sort_keys=True) for x in states.get(name, []))
     gone += [(name, k) for k in (cb - ca)]
     new.update(ca - cb)
+# 0.24.380 (user: "합쳐 줘") Base Mesh's edge bevel (Flat / Chamfer / Bevel, sides, widths) moved to the right panel,
+# whole (test_v02624 checks it there): those cells left the bar on purpose
+def _base_bevel(name, k):
+    c = json.loads(k)
+    return name.startswith('BASE') and (('set_profile' in k) or ('bevel_' in k) or
+                                        (c[0] == 'glabel' and c[1] in {'EDGE', 'SIDES', 'Edge', 'Sides', ''}))
+gone = [(n, k) for n, k in gone if not _base_bevel(n, k)]
 n_before = sum(len(v) for v in before.values())
 check(f'every cell of 0.24.213 is still in the bar, the same (kind, name, on / off, what a click does, its setting) - '
       f'{n_before:,} checked over {len(before)} tool states, {len(gone)} gone',
@@ -209,8 +216,9 @@ check('Top Bar Sections off: the plain rows as before (Ortho in the top bar, not
 tb.FORCE_SECTIONS[0] = None
 check('... on by default', tb.sections_wanted() is True)
 wide, narrow = top('BASE'), top('BASE', 500)
-check('a view too narrow for the bar (500 px): the groups packed as before, nothing lost',
-      {'Ortho', 'Res', 'Flat'} <= {i.label for i in narrow} and bottom('BASE', 500) == [])
+check('a view too narrow for the bar (500 px): the groups packed as before, nothing lost (0.24.380: Base Mesh\'s '
+      'edge bevel - Flat / Chamfer / Bevel - in the right panel now)',
+      {'Ortho', 'Res'} <= {i.label for i in narrow} and bottom('BASE', 500) == [])
 # 0.24.225 the 한글 / English switch
 from mecha_lab import i18n  # noqa: E402
 TOOL[0] = 'CUT'

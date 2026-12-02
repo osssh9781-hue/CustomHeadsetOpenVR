@@ -91,6 +91,13 @@ SNAP = os.path.join(HERE, 'data', 'side_panel_cells_0.24.350.json')
 if not os.path.exists(SNAP):
     json.dump(states, open(SNAP, 'w'))
 now = json.load(open(SNAP))
+# a later change made on purpose: MCH_SNAP_UPDATE=TOOL,TOOL writes those tools' states into the snapshot (0.24.378 Bolt
+# Insert: its "Enter: Apply Cut" line)
+for _t in [t for t in os.environ.get('MCH_SNAP_UPDATE', '').split(',') if t]:
+    for k_ in states:
+        if k_.split(' |')[0] == _t:
+            now[k_] = states[k_]
+    json.dump(now, open(SNAP, 'w'))
 order = [k for k in now if now[k] != states.get(k)]
 check(f'every cell and text of every tool\'s window is exactly as in 0.24.350 - kind, name, on / off, enabled, what a '
       f'click does, its setting, in the same order ({sum(len(v["cells"]) for v in now.values()):,} cells, '

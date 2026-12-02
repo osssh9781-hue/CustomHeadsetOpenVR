@@ -52,7 +52,8 @@ TOP_BAR_PROPS |= {('mch_cut', p) for p in (
     'gn_finish', 'gn_width', 'gn_segments', 'gn_sides', 'edge_finish', 'finish_width', 'finish_segments',
     'finish_profile', 'finish_clamp', 'finish_crisp', 'side_a_finish', 'side_a_width', 'side_a_segments',
     'side_b_finish', 'side_b_width', 'side_b_segments')}
-TOP_BAR_PROPS |= {('mch_base', p) for p in ('bevel_sides', 'bevel_width', 'bevel_segments')}
+# 0.24.380 (user: "베이스 메쉬 챔퍼랑 베벨 두께 설정이 한쪽은 왼쪽 아래, 한쪽은 오른쪽 패널 - 합쳐 줘") the Base Mesh edge
+# bevel all here again (under its profile buttons), no longer split with the bottom box
 # 0.24.79 Concept Move / Path Move / Silhouette Move: their brush settings are in the top bar
 TOP_BAR_PROPS |= {('mch_concept', p) for p in (
     'path_method', 'path_area', 'radius_px', 'radius_world', 'lock_size', 'hardness', 'falloff', 'strength',

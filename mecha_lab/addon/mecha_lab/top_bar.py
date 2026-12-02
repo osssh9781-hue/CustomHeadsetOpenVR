@@ -331,6 +331,10 @@ def _finish(label, data, kind, width, segments, extra=()):
     return (label, cells)
 
 
+BASE_EDGE_IN_BAR = False     # 0.24.380 (user: "합쳐 줘" - it was half here, half in the right panel) the Base Mesh
+#                              edge bevel all in the right panel now
+
+
 def edge_groups(context, tool):
     """0.24.78 the bevel of the new cut edges: Cut / Split GN Edge (+ Split sides), the Edge Finish under it when GN
     Edge is off (Split: per side), Base Mesh: its edge bevel."""
@@ -355,7 +359,7 @@ def edge_groups(context, tool):
                                        f'side_{side}_segments'))
                 swap = [_cell('seg', '⇄ Swap', action=('op', 'mch.split_swap_sides', {}))]
                 out.append(('', swap + (safe if cut.side_a_finish != 'NONE' or cut.side_b_finish != 'NONE' else [])))
-    if tool == 'BASE':                           # (Creature Base Mesh: Puff / Ridge / Pillow, no edge bevel)
+    if tool == 'BASE' and BASE_EDGE_IN_BAR:      # (Creature Base Mesh: Puff / Ridge / Pillow, no edge bevel)
         from . import base_mesh
         ob = base_mesh.active_live_base(context)
         p = ob.mch_base if ob is not None else base_mesh.scene_defaults(context)

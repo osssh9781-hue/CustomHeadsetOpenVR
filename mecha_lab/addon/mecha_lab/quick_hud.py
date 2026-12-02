@@ -85,8 +85,9 @@ SPEC = {
             (_scene('mch_cut'), 'gn_segments'), (_scene('mch_cut'), 'gn_ramp')],
     'SPLIT': [(_scene('mch_cut'), 'split_mode'), (_scene('mch_cut'), 'gap_width'),
               (_scene('mch_cut'), 'side_a_finish'), (_scene('mch_cut'), 'side_a_width')],
-    'BASE': [(_base, 'profile'), (_base, 'height'), (_base, 'bevel_width'), (_base, 'bevel_segments'),
-             (_base, 'offset')],
+    # 0.24.380 (user: "챔퍼랑 베벨 두께 설정이 한쪽은 왼쪽 아래, 한쪽은 오른쪽 패널 - 합쳐 줘") the profile and the edge
+    # bevel (Border Width, Segments) only in the right panel now, under the profile buttons
+    'BASE': [(_base, 'height'), (_base, 'offset')],
     'CBASE': [(_base, 'profile'), (_base, 'peak'), (_base, 'edge_round'), (_base, 'resolution')],
     'PLATE': [(_plate_scene, 'spacing'), (_plate_scene, 'carve_depth')],
     'DETAIL': [(_detail, 'height'), (_detail, 'lift')],
