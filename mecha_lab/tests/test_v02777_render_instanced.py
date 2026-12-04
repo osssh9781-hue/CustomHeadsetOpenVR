@@ -63,4 +63,31 @@ check(f'the Layers window: {lab} (2 off: the plain part and what the selected in
 r = bpy.ops.mch.render_selected()
 check(f'Render Selected ({r}): the selected part and the selected instance\'s original render again',
       r == {'FINISHED'} and not plain.hide_render and not orig.hide_render and not plain.get(rh.MARK))
+# 0.24.383 (user: "카메라 켜져 있는데 렌더가 안 돼") Quick Render's Hidden Stay Hidden / Selected Only left the eye-off
+# original out at render time: what a rendered instance shows stays in
+from mecha_lab import quick_render as qr  # noqa: E402
+st = qr.settings(C)
+orig.hide_render = False
+orig.hide_set(True)
+plain.hide_set(True)
+st.hidden_stay_hidden, st.selected_only = True, False
+qr.prepare(C, st)
+check(f'Hidden Stay Hidden: the instance\'s eye-off original renders ({not orig.hide_render}), the plain eye-off part '
+      f'does not ({plain.hide_render})', not orig.hide_render and plain.hide_render)
+qr.restore()
+plain.hide_set(False)
+for o in list(C.selected_objects):
+    o.select_set(False)
+inst.select_set(True)
+st.hidden_stay_hidden, st.selected_only = False, True
+qr.prepare(C, st)
+check(f'Selected Only, the instance selected: its original renders ({not orig.hide_render}), the unselected part does '
+      f'not ({plain.hide_render})', not orig.hide_render and plain.hide_render)
+qr.restore()
+inst.hide_set(True)
+st.hidden_stay_hidden, st.selected_only = True, False
+qr.prepare(C, st)
+check(f'the instance itself hidden: its original stays out too ({orig.hide_render})', orig.hide_render)
+qr.restore()
+check('restore(): all back', not orig.hide_render and not plain.hide_render)
 summary()

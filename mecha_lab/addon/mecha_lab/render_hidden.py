@@ -274,6 +274,12 @@ def _with_shown(objs):
     return out
 
 
+def shown_by(instancers):
+    """0.24.383 names of the objects these collection instances show (nested ones too), not the instancers."""
+    own = {o.name for o in instancers}
+    return {o.name for o in _with_shown(instancers)} - own
+
+
 def render_on(objs):
     """0.24.382 (user: "뷰포트에서 내가 선택한 것들의 카메라를 한 번에 켜게") the cameras of ``objs`` on - an instance's
     shown objects too (an instance renders only what its originals let render).  Returns how many were off."""
