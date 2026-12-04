@@ -501,12 +501,81 @@ def _hidden_selected(context):
     return obs
 
 
+def _base_profile_items():
+    from . import base_mesh
+    return [(q[0], q[1], q[2]) for q in base_mesh.PROFILES if q[0] not in base_mesh.CREATURE_PROFILES]
+
+
+def hidden_under(context, projector, loops):
+    """0.24.396 The meshes whose Box Hide region is under the drawn shape (rays through it hit their hide volume) -
+    found even where nothing of them shows (a hole hidden right through a part)."""
+    from mathutils.bvhtree import BVHTree
+    from . import cut_engine as ce
+    loops = [lp for lp in loops if len(lp) >= 3]
+    if not loops:
+        return []
+    allp = [q for lp in loops for q in lp]
+    lx0, ly0 = min(q[0] for q in allp), min(q[1] for q in allp)
+    lx1, ly1 = max(q[0] for q in allp), max(q[1] for q in allp)
+    samples = None
+    out = []
+    for ob in context.view_layer.objects:
+        if ob.type != 'MESH' or not is_hidden(ob) or not ob.visible_get():
+            continue
+        vol = volume_of(ob)
+        if vol is None or not vol.data.polygons:
+            continue
+        mw = vol.matrix_world
+        corners = [projector.to_screen(mw @ Vector(c)) for c in vol.bound_box]
+        corners = [c for c in corners if c is not None]
+        if not corners:
+            continue
+        bx0, by0 = min(c[0] for c in corners), min(c[1] for c in corners)
+        bx1, by1 = max(c[0] for c in corners), max(c[1] for c in corners)
+        if bx1 < lx0 or bx0 > lx1 or by1 < ly0 or by0 > ly1:
+            continue
+        tree = BVHTree.FromPolygons([mw @ v.co for v in vol.data.vertices],
+                                    [tuple(p.vertices) for p in vol.data.polygons])
+        if samples is None:
+            samples = ce._loop_samples(loops)
+        for q in samples:
+            o, d = projector.ray(q)
+            if tree.ray_cast(o, d)[0] is not None:
+                out.append(ob)
+                break
+    return out
+
+
+def outside(context, projector, loops):
+    """0.24.396 Is the drawn shape on empty space - no mesh under it, and no part hidden by Box Hide there either
+    (a hidden part shows nothing, but Alt there must still bring it back)?"""
+    from . import cut_engine as ce
+    loops = [lp for lp in loops if len(lp) >= 3]
+    if not loops:
+        return False
+    if ce.auto_targets(context.view_layer, projector, loops):
+        return False
+    return not hidden_under(context, projector, loops)
+
+
+def base_outside(context, loops, projector):
+    """0.24.396 (user: "박스 하이드 할 때 도형 말고 그냥 바깥에다 알트 누르고 그으면 베이스 메쉬처럼, 기본은 챔퍼")
+    Alt + draw on empty space: a Base Mesh part in the drawn shape, with Box Hide's own profile (Chamfer at first)."""
+    from . import base_mesh
+    prof = context.scene.mch_hide.base_profile
+    msg = base_mesh.perform_base(context, loops, projector, profile=prof)
+    return f'Box Hide (Alt on empty space): {msg}'
+
+
 class MCH_PG_BoxHide(bpy.types.PropertyGroup):
     cap: bpy.props.BoolProperty(name='Cap', default=True,
                                 description='Close the cut with new faces (a solid); off = an open hole')
     mirror: bpy.props.BoolProperty(name='Mirror X', default=False,
                                    description='Also hide the same part on the other side of the mesh (its local X) - '
                                                'for meshes without a live Mirror')
+    base_profile: bpy.props.EnumProperty(
+        name='Alt on Empty Space', items=_base_profile_items(), default='CHAMFER',
+        description='Alt + draw where there is no mesh: a Base Mesh part in the drawn shape, with this profile')
     follow_symmetry: bpy.props.BoolProperty(name='Follow Symmetry', default=True,
                                             description='On a part with a live Mirror / Radial Symmetry: the same part '
                                                         'is hidden on every symmetric copy too')
@@ -604,6 +673,7 @@ def draw(layout, context):
     col.scale_y = 0.85
     col.label(text='Draw over meshes: hide inside', icon='MOUSE_LMB_DRAG')
     col.label(text='Alt + draw: show that part again', icon='EVENT_ALT')
+    col.label(text='Alt + draw on empty space: a Base Mesh part', icon='EVENT_ALT')
     cut = context.scene.mch_cut                       # 0.23.17 same Depth / Targets menu as Cut (shared)
     col = box.column(align=True)
     col.prop(cut, 'depth_mode', expand=True)
@@ -613,6 +683,7 @@ def draw(layout, context):
     row = box.row(align=True)
     row.operator('mch.box_hide_cap', text='Cap', depress=st.cap).value = True
     row.operator('mch.box_hide_cap', text='Open', depress=not st.cap).value = False
+    box.prop(st, 'base_profile')                    # 0.24.396 Alt on empty space: this Base Mesh profile
     row = box.row(align=True)
     row.prop(st, 'follow_symmetry', icon='MOD_MIRROR', toggle=True)
     row.prop(st, 'mirror', toggle=True)

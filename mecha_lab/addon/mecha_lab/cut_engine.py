@@ -2374,7 +2374,16 @@ class StrokeLogic:
             if not ok:
                 raise cg.CutError(why)
             return 'Press Cut: the drawn outline is the stamp - press on a part (Save Shape keeps it)'
+        if self.mode == 'HIDE' and self.inverted() and not sketching:
+            # 0.24.396 (user: "박스 하이드 할 때 바깥에 알트 누르고 그으면 베이스 메쉬처럼") Alt + draw on empty space
+            from . import box_hide
+            hloops = self._current_loops(self.ctrl_held, self.shift_held)
+            if box_hide.outside(context, self.projector, hloops):
+                return box_hide.base_outside(context, hloops, self.projector)
         targets = [] if sketching else self._targets()
+        if self.mode == 'HIDE' and self.inverted() and not sketching and getattr(self, 'auto_target', False):
+            # 0.24.396 Alt over a hole hidden right through a part: nothing of it shows there, it is still the target
+            targets += [o for o in box_hide.hidden_under(context, self.projector, hloops) if o not in targets]
         if getattr(self, 'auto_target', False) and not sketching:
             if not targets:
                 raise cg.CutError('Auto Target: the shape does not cover any mesh; nothing was changed.')

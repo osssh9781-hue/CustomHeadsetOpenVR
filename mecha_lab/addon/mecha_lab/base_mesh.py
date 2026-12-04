@@ -3566,8 +3566,10 @@ def _cylinder_channel(context, loops, projector, p, targets):
 
 def perform_base(context, loops, projector, cutter=False, targets=None, attach=None, path=None,
                  sweep_style=None, section_width=None, section_height=None, section_rest=False,
-                 section_rotation=None):
+                 section_rotation=None, profile=None):
     """Create a solid or cutter, optionally forcing a section for a single draw.
+
+    0.24.396 ``profile``: this one shape's profile (Box Hide's Alt + draw on empty space), the scene's setting kept.
 
     Press Cut Alt+drag uses sweep_style='ALPHA' so its CURRENT selected stamp
     is the section without changing the regular Base Mesh section setting.
@@ -3581,6 +3583,8 @@ def perform_base(context, loops, projector, cutter=False, targets=None, attach=N
             raise cg.CutError('Invalid line section style.')
         defaults = _WithSectionStyle(defaults, sweep_style, section_width, section_height, section_rest,
                                      section_rotation)
+    if profile is not None:
+        defaults = _WithProfile(defaults, profile)
     creature = defaults.profile in CREATURE_PROFILES
     if cutter and defaults.profile == 'CYLINDER':
         # 0.24.390 (user: "원기둥 모드는 파이는 것도 원기둥 옆면으로") every Alt way carves the cylinder's side: a
@@ -3665,6 +3669,17 @@ class _WithSectionStyle:
         self.section_rest = bool(rest) # 0.24.108 the section rests on the surface (not half sunk)
         if rotation is not None:       # 0.24.109 (user: "스탬프를 로테이션으로 돌리면 ... 앵글도 돌아가야지") the stamp's turn
             self.section_rotation = float(rotation)
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+
+class _WithProfile:
+    """0.24.396 Settings view: ``defaults`` with another profile (the scene's own not changed)."""
+
+    def __init__(self, base, profile):
+        self._base = base
+        self.profile = profile
 
     def __getattr__(self, name):
         return getattr(self._base, name)

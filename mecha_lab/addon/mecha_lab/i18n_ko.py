@@ -6938,6 +6938,7 @@ KO = {
     'Side Cylinder': '옆 원기둥', 'Bars': '철창', 'Bar Spacing': '창살 간격', 'Bar Thickness': '창살 두께',
     'Bar Angle': '창살 각도', 'Cross Bar Spacing': '가로살 간격', 'Round Bars': '둥근 창살',
     'Bar Pattern': '창살 모양', 'Cross Grid': '십자', 'Scene Materials': '씬 재질', 'Apply Material': '재질 적용',
+    'Alt on Empty Space': '알트 + 빈 곳 모양', 'Alt + draw on empty space: a Base Mesh part': '알트 + 빈 곳에 그리기: 베이스 메쉬 파트',
     'No materials in this file yet': '이 파일에 아직 재질이 없음',
     'Select objects, then click a material to put it on them': '오브젝트를 선택하고 재질을 누르면 적용됨',
     'Select the objects first, then click a material': '먼저 오브젝트를 선택한 다음 재질을 누르세요',
