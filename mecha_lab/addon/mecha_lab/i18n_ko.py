@@ -6933,6 +6933,8 @@ KO = {
     'Render Again (': '다시 렌더 (',
     'Render Again (#)': '다시 렌더 (#)',
     'Render Selected': '선택한 것 렌더 켜기',
+    'Render Check': '렌더 검사',
+    'Render All Shown': '보이는 것 모두 렌더 켜기',
     'Render Selected (': '선택한 것 렌더 켜기 (',
     'Render Selected (#)': '선택한 것 렌더 켜기 (#)',
     'Render Like Viewport': '렌더도 뷰포트처럼',

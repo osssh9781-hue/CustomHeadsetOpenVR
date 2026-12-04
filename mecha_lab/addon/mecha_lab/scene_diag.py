@@ -124,6 +124,11 @@ def diagnose(context):
            'orphans': _orphans(), 'time': time.time(), 'rendered': rendered,
            'top_tris': max(parts, key=lambda p: p['tris']) if parts else None}
     res['advice'] = _advice(res)
+    try:                                            # 0.24.385 the Render Check in the report too
+        from . import render_hidden
+        res['render_check'] = render_hidden.check_lines(context)
+    except Exception:                               # (the measuring report never fails for it)
+        res['render_check'] = []
     RESULT.clear()
     RESULT.update(res)
     return res
@@ -230,6 +235,7 @@ def report_text(r=None):
              f'Meshes: {_fmt(r["mesh_polys"])} faces, about {r["mesh_mb"]:.0f} MB | Undo Steps: {r["undo_steps"]} | '
              f'unused data: {sum(r["orphans"].values())}', '']
     lines += ['* ' + a[0] for a in r['advice']]
+    lines += [''] + r.get('render_check', [])          # 0.24.385 what is shown but not rendered
     lines.append('')
     for p in r['parts'][:30]:
         mods = ', '.join(f'{n} ({t_}) {_ms(s)}' for n, t_, s in p['mods'][:6])

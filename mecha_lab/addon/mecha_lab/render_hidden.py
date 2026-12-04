@@ -288,7 +288,8 @@ def toolbar_cells(context):
 def toolbar_cells2(context):
     """0.24.382 a row of its own: the selected ones' cameras on."""
     n = selected_off(context)
-    return [(f'Render Selected ({n})', ('op', 'mch.render_selected', {}), n > 0)]
+    return [(f'Render Selected ({n})', ('op', 'mch.render_selected', {}), n > 0),
+            ('Render Check', ('op', 'mch.render_check', {}), True)]
 
 
 def _with_shown(objs):
@@ -364,7 +365,254 @@ class MCH_OT_render_selected(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (MCH_OT_hidden_auto, MCH_OT_hidden_no_render, MCH_OT_render_again, MCH_OT_render_selected)
+# --- 0.24.385 Render Check (user: "또 그 팔만 안 나와" - the file too big to send) -----------------------------------
+# What is shown in the viewport but left out of renders, and why - the object's camera, a folder's (collection's)
+# camera, a collection instance's originals / folders, ray visibility, holdout, a modifier off in renders, a part
+# linked from another .blend (changeable only there).
+
+REASONS = {
+    'camera': ('camera (render) off', '카메라 (렌더) 꺼짐'),
+    'folder': ('its folder\'s camera off', '폴더 (컬렉션) 카메라 꺼짐'),
+    'inst_obj': ('an original of a shown instance: camera off', '보이는 인스턴스의 원본: 카메라 꺼짐'),
+    'inst_folder': ('a folder inside a shown instance: camera off', '보이는 인스턴스 안의 폴더: 카메라 꺼짐'),
+    'ray': ('Visibility > Camera ray off', '가시성 > 카메라 레이 꺼짐'),
+    'holdout': ('Holdout on (renders as a hole)', '홀드아웃 켜짐 (구멍으로 렌더)'),
+    'layer': ('its folder is Holdout / Indirect Only in the view layer', '뷰 레이어에서 폴더가 홀드아웃 / 간접 전용'),
+    'mod': ('a modifier on in the viewport, off in renders (shown only - not changed)',
+            '뷰포트에선 켜지고 렌더에선 꺼진 모디파이어 (알려만 줌 - 안 바꿈)'),
+    'linked': ('linked from another file - change it there', '다른 파일에서 링크됨 - 그 파일에서 바꿔야 함'),
+}
+
+
+def _coll_parents(scene):
+    par = {}
+
+    def walk(c):
+        for ch in c.children:
+            par.setdefault(ch.name, []).append(c)
+            walk(ch)
+    walk(scene.collection)
+    return par
+
+
+def _layer_flags(view_layer):
+    out = {}
+
+    def walk(lc):
+        out[lc.collection.name] = (lc.holdout, lc.indirect_only)
+        for ch in lc.children:
+            walk(ch)
+    walk(view_layer.layer_collection)
+    return out
+
+
+def _folder_off(o, par):
+    """The first folder (this one or a parent) of ``o`` whose camera is off, in the scene tree - or None."""
+    for c in o.users_collection:
+        seen, todo = set(), [c]
+        while todo:
+            x = todo.pop()
+            if x.name in seen:
+                continue
+            seen.add(x.name)
+            if x.hide_render:
+                return x
+            todo += par.get(x.name, [])
+    return None
+
+
+def render_check(context):
+    """[(object, [(reason key, detail)], fixable here)] - shown in the viewport but (partly) left out of renders."""
+    scene, vl = context.scene, context.view_layer
+    par = _coll_parents(scene)
+    flags = _layer_flags(vl)
+    out, seen = [], set()
+
+    def add(o, why):
+        if not why or o.name in seen:
+            return
+        seen.add(o.name)
+        if o.library is not None or getattr(o, 'override_library', None) is not None:
+            lib = o.library or getattr(o.override_library.reference, 'library', None)
+            why.append(('linked', getattr(lib, 'filepath', '') or ''))
+        out.append((o, why, o.library is None))
+
+    def own(o):
+        why = []
+        if o.hide_render:
+            why.append(('camera', ''))
+        if hasattr(o, 'visible_camera') and not o.visible_camera:
+            why.append(('ray', ''))
+        if getattr(o, 'is_holdout', False):
+            why.append(('holdout', ''))
+        from . import light_copies
+        for m in getattr(o, 'modifiers', ()):
+            if m.show_viewport and not m.show_render and m.name != light_copies.MOD:   # (the light copy's own)
+                why.append(('mod', f'{m.name} ({m.type})'))
+        return why
+
+    def walk_inst(coll, path, done):
+        if coll is None or coll.name in done:
+            return
+        done.add(coll.name)
+        for o in coll.objects:
+            why = []
+            if o.hide_render:
+                why.append(('inst_obj', path))
+            add(o, why)
+            if o.instance_type == 'COLLECTION' and not o.hide_render:
+                walk_inst(o.instance_collection, f'{path} > {o.name}', done)
+        for ch in coll.children:
+            if ch.hide_render:
+                for o in _deep(ch):
+                    add(o, [('inst_folder', f'{path} > {ch.name}')])
+            else:
+                walk_inst(ch, path, done)
+
+    for o in vl.objects:
+        try:
+            if not o.visible_get():
+                continue
+        except RuntimeError:
+            continue
+        why = own(o) if (o.type in KINDS or o.instance_type == 'COLLECTION') else []
+        f = _folder_off(o, par)
+        if f is not None:
+            why.append(('folder', f.name))
+        for c in o.users_collection:
+            h, ind = flags.get(c.name, (False, False))
+            if h or ind:
+                why.append(('layer', c.name))
+                break
+        if o.type in KINDS:
+            add(o, why)
+        if o.instance_type == 'COLLECTION' and o.instance_collection is not None and not why:
+            walk_inst(o.instance_collection, o.name, set())
+        elif o.instance_type == 'COLLECTION' and why:
+            add(o, why)
+    return out
+
+
+def _deep(coll):
+    from . import live_ref
+    return live_ref.deep_objects(coll)
+
+
+def render_check_fix(context):
+    """Everything the check found that can be changed in this file turned back on: cameras (objects and folders),
+    camera rays, holdout (a modifier off in renders is only listed).  Returns (fixed, linked ones left)."""
+    n, left = 0, 0
+    par = _coll_parents(context.scene)
+    for o, why, ok in render_check(context):
+        if not ok:
+            left += 1
+            continue
+        keys = {k for k, _d in why}
+        if keys <= {'mod'}:
+            continue
+        try:
+            if keys & {'camera', 'inst_obj'} and o.hide_render:
+                o.hide_render = False
+            if 'ray' in keys:
+                o.visible_camera = True
+            if 'holdout' in keys:
+                o.is_holdout = False
+            if 'folder' in keys:
+                f = _folder_off(o, par)
+                while f is not None:
+                    f.hide_render = False
+                    f = _folder_off(o, par)
+            for k, d in why:
+                if k == 'inst_folder':
+                    c = bpy.data.collections.get(d.rsplit(' > ', 1)[-1])
+                    if c is not None and c.library is None:
+                        c.hide_render = False
+            if o.get(MARK):
+                del o[MARK]
+            n += 1
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            left += 1
+    return n, left
+
+
+def check_lines(context, ko=False, limit=40):
+    rows = render_check(context)
+    if not rows:
+        return ['렌더 검사: 뷰포트에 보이는 것은 모두 렌더됨' if ko else 'Render Check: everything shown renders']
+    lines = [(f'렌더 검사: 보이는데 렌더에서 빠지는 것 {len(rows)} 개' if ko
+              else f'Render Check: {len(rows)} shown but left out of renders')]
+    for o, why, _ok in rows[:limit]:
+        txt = '; '.join(REASONS[k][1 if ko else 0] + (f' ({d})' if d else '') for k, d in why)
+        lines.append(f'  {o.name}: {txt}')
+    if len(rows) > limit:
+        lines.append(f'  ... +{len(rows) - limit}')
+    return lines
+
+
+class MCH_OT_render_check(bpy.types.Operator):
+    """Find what is shown in the viewport but left out of renders, and why (camera off, a folder's camera off, an
+    instance's originals, ray visibility, holdout, modifiers off in renders, linked from another file)"""
+    bl_idname = 'mch.render_check'
+    bl_label = 'Render Check'
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        from . import i18n
+        ko = i18n.lang() == 'KO'
+        lines = check_lines(context, ko)
+        print('\n'.join(lines))
+        LAST_CHECK[:] = lines
+        try:
+            context.window_manager.clipboard = '\n'.join(lines)
+        except (AttributeError, RuntimeError):
+            pass
+        if getattr(context, 'window', None) is not None and not bpy.app.background:
+            try:
+                bpy.ops.mch.render_check_show('INVOKE_DEFAULT')
+            except RuntimeError:
+                pass
+        self.report({'INFO'}, lines[0] + (' (복사됨)' if ko else ' (copied)'))
+        return {'FINISHED'}
+
+
+LAST_CHECK = []
+
+
+class MCH_OT_render_check_show(bpy.types.Operator):
+    """The Render Check list"""
+    bl_idname = 'mch.render_check_show'
+    bl_label = 'Render Check'
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=720, confirm_text='Render All Shown')
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        for ln in LAST_CHECK[:45]:
+            col.label(text=ln)
+
+    def execute(self, context):
+        return bpy.ops.mch.render_check_fix()
+
+
+class MCH_OT_render_check_fix(bpy.types.Operator):
+    """Turn back on everything the Render Check found that this file can change (cameras of parts and folders,
+    camera rays, holdout); parts linked from another file are listed - change them there"""
+    bl_idname = 'mch.render_check_fix'
+    bl_label = 'Render All Shown'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        n, left = render_check_fix(context)
+        self.report({'INFO'} if not left else {'WARNING'},
+                    f'Render on: {n}' + (f' - {left} linked from another file: open that file and press this there'
+                                         if left else ''))
+        return {'FINISHED'}
+
+
+CLASSES = (MCH_OT_hidden_auto, MCH_OT_hidden_no_render, MCH_OT_render_again, MCH_OT_render_selected,
+           MCH_OT_render_check, MCH_OT_render_check_show, MCH_OT_render_check_fix)
 
 
 def register():

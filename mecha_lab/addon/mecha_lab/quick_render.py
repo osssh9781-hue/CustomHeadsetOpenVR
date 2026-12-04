@@ -495,6 +495,22 @@ def _materials_of(obs):
     return mats
 
 
+def _missing(context):
+    """0.24.385 how many parts shown in the viewport stay out of renders for a reason Quick Render does not set (a
+    folder's camera off, ray visibility ...) - its own Hidden Stay Hidden / Selected Only not counted."""
+    try:
+        from . import render_hidden
+        return sum(1 for o, why, _ok in render_hidden.render_check(context)
+                   if any(k != 'mod' for k, _d in why) and not _JOB_OFF(o))
+    except Exception:
+        return 0
+
+
+def _JOB_OFF(o):
+    """Turned off by Quick Render itself for this render (Hidden Stay Hidden / Selected Only)."""
+    return o.name in _JOB.get('off', ())
+
+
 def prepare(context, st):
     """The temporary render settings on the scene (every change remembered).  Returns a short summary."""
     scene = context.scene
@@ -563,8 +579,11 @@ def prepare(context, st):
     # (turned off here it left the instance's render too), and with Selected Only the instance selected is enough
     keep = render_hidden.shown_by([ob for ob, hide in plan if not hide and ob.type == 'EMPTY'
                                    and ob.instance_type == 'COLLECTION'])
+    _JOB['off'] = set()
     for ob, hide in plan:
         if hide and ob.name not in keep and ob.type != 'CAMERA' and ob.type != 'LIGHT':
+            if not ob.hide_render:
+                _JOB['off'].add(ob.name)
             _set(ob, 'hide_render', True)
         else:
             shown.append(ob)
@@ -739,7 +758,12 @@ class MCH_OT_quick_render(bpy.types.Operator):
             return {'CANCELLED'}
         if not bpy.app.timers.is_registered(_watch):
             bpy.app.timers.register(_watch, first_interval=0.3)
-        self.report({'INFO'}, f'Quick Render - {summary}  (Esc in the render window stops it)')
+        miss = _missing(context)
+        if miss:                                     # 0.24.385 shown in the viewport, not in the render: say so
+            self.report({'WARNING'}, f'Quick Render - {summary} - {miss} shown part(s) are left out of renders: '
+                                     f'Layers > Render Check')
+        else:
+            self.report({'INFO'}, f'Quick Render - {summary}  (Esc in the render window stops it)')
         return {'FINISHED'}
 
     def execute(self, context):                      # (a script / the tests: renders and waits)
