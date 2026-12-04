@@ -55,6 +55,9 @@ PROFILES = (
     # 0.24.20 a Base Mesh profile (listed after the creature ones so saved enum numbers stay)
     ('CUSHION', 'Cushion', 'Soft cushion along the drawn outline: puffy on both sides, pinched to a seam around '
      'the edge (Height = total thickness, Edge Round = how puffy the rim is)', 'profile_cushion', 'MOD_CLOTH'),
+    # 0.24.389 (user: "베이스 메쉬에 이렇게 박스 그리면 옆으로 된 원기둥 나오는 모드") last, so saved enum numbers stay
+    ('CYLINDER', 'Side Cylinder', 'A cylinder lying on its side: the drawn box\'s long side is its length, the short '
+     'side its diameter (it lies on the surface)', 'profile_cylinder', 'MESH_CYLINDER'),
 )
 PROFILE_ITEMS = [(p[0], p[1], p[2], p[4], i) for i, p in enumerate(PROFILES)]
 SIDE_ITEMS = [
@@ -1248,13 +1251,56 @@ class _NoBevelUnder:
         return v
 
 
+def min_area_rect(loop):
+    """0.24.389 the smallest box round ``loop`` (2D points): (centre, long axis unit vector, length, width)."""
+    pts = _hull([(float(x), float(y)) for x, y in loop]) or [(float(x), float(y)) for x, y in loop]
+    best = None
+    for i in range(len(pts)):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % len(pts)]
+        ln = math.hypot(x1 - x0, y1 - y0)
+        if ln < 1e-12:
+            continue
+        ux, uy = (x1 - x0) / ln, (y1 - y0) / ln
+        us = [x * ux + y * uy for x, y in pts]
+        ws = [-x * uy + y * ux for x, y in pts]
+        area = (max(us) - min(us)) * (max(ws) - min(ws))
+        if best is None or area < best[0]:
+            best = (area, ux, uy, min(us), max(us), min(ws), max(ws))
+    if best is None:
+        raise cg.CutError('Side Cylinder: the shape has no size.')
+    _a, ux, uy, u0, u1, w0, w1 = best
+    if (w1 - w0) > (u1 - u0):                    # (the long side is the axis)
+        ux, uy, u0, u1, w0, w1 = -uy, ux, w0, w1, -u1, -u0
+    um, wm = (u0 + u1) / 2.0, (w0 + w1) / 2.0
+    centre = (um * ux - wm * uy, um * uy + wm * ux)
+    return centre, (ux, uy), u1 - u0, w1 - w0
+
+
+def _add_side_cylinder(bm, outer, p):
+    """0.24.389 Side Cylinder: a cylinder along the drawn box's long side, as wide as its short side, lying on the
+    plane (its bottom touches the surface; Stick to Surface sinks it in a little)."""
+    (cx, cy), (ux, uy), length, width = min_area_rect(outer)
+    r = width / 2.0
+    if r <= 1e-7 or length <= 1e-7:
+        raise cg.CutError('Side Cylinder: draw a box (it has no width).')
+    segs = max(12, min(64, int(getattr(p, 'resolution', 28)) + 4))
+    # local Z of the cone -> the long axis (in the plane), centre at the box centre, raised by the radius
+    rot = Matrix(((0.0, uy, ux), (0.0, -ux, uy), (1.0, 0.0, 0.0))).to_4x4()
+    mat = Matrix.Translation((cx, cy, r)) @ rot
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segs, radius1=r, radius2=r, depth=length,
+                          matrix=mat)
+
+
 def build_bmesh(groups, p, flip=False):
     """groups: [(outer CCW, [holes CW])] in local plane units. Returns a validated BMesh."""
     bm = bmesh.new()
     try:
         rim_top, rim_bottom = [], []
         for outer, holes in groups:
-            if p.profile == 'DOME':
+            if p.profile == 'CYLINDER':
+                _add_side_cylinder(bm, outer, p)
+            elif p.profile == 'DOME':
                 _add_dome(bm, outer, holes, p)
             elif p.profile in PUFF_BUILT:
                 _add_puff(bm, outer, holes, p)
@@ -3734,14 +3780,21 @@ def _perform_cutter(context, groups, frame, p, projector, screen_groups, targets
     if p.profile == 'DOME' or p.profile == 'CUSHION':
         raise cg.CutError('Alt cutter supports Flat / Chamfer / Bevel and the creature profiles (Dome / Cushion have '
                           'no flat cap).')
-    if p.profile in PUFF_BUILT:
+    if p.profile == 'CYLINDER':
+        # 0.24.389 Side Cylinder: a round channel - the cylinder's axis on the surface, half of it inside the mesh
+        bm = build_bmesh(groups, _WithEmbed(p, 0.0))
+        zs = [v.co.z for v in bm.verts]
+        mid = (min(zs) + max(zs)) / 2.0
+        for v in bm.verts:
+            v.co.z -= mid
+    elif p.profile in PUFF_BUILT:
         # 0.24.23 creature lump: it is centred on the surface, so the part inside the mesh is taken out (an
         # engraving as deep as the drawn shape is thick, not a cut through)
         bm = build_bmesh(groups, p)
     else:
         bm = build_bmesh(groups, _WithEmbed(p, 0.0), flip=True)
     try:
-        if p.profile not in PUFF_BUILT:
+        if p.profile not in PUFF_BUILT and p.profile != 'CYLINDER':
             # mirror along local Z (into the surface) and lift a hair above it so the
             # opening is not coplanar with the surface
             eps = max(p.height * 0.01, 1e-5)
@@ -3783,7 +3836,9 @@ def _perform_cutter(context, groups, frame, p, projector, screen_groups, targets
                 bpy.data.meshes.remove(m)
         cg.remove_object_and_mesh(cutter)
     sides, _t, _b = side_values(p, flip=True)
-    if p.profile in PUFF_BUILT:
+    if p.profile == 'CYLINDER':
+        msg = f'Round channel (Alt) cut into {", ".join(done)}: half the cylinder deep'
+    elif p.profile in PUFF_BUILT:
         msg = f'Engraved (Alt) into {", ".join(done)}: as deep as the shape is thick'
     else:
         msg = f'Base Mesh cutter (Alt): {", ".join(done)} | cutter bevel: {sides.title()}'

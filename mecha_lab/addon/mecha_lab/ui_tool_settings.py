@@ -776,6 +776,8 @@ def draw_base(layout, context):
         target.label(text='Pillow: flat top, only the edge is round', icon='INFO')
     elif p.profile == 'CUSHION':
         target.label(text='Cushion: puffy both sides, a seam around the edge', icon='INFO')
+    elif p.profile == 'CYLINDER':           # 0.24.389
+        target.label(text='Side Cylinder: box long side = length, short side = diameter', icon='INFO')
     elif p.profile == 'FLAT':
         target.label(text='Flat: no bevel (choose Bevel / Chamfer for Bevel Sides)', icon='INFO')
     col.prop(p, 'offset')
