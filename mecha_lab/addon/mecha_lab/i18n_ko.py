@@ -6935,6 +6935,8 @@ KO = {
     'Render Selected': '선택한 것 렌더 켜기',
     'Render Check': '렌더 검사',
     'Mecha UI: On': '메카 UI: 켜짐',
+    'Side Cylinder': '옆 원기둥', 'Bars': '철창', 'Bar Spacing': '창살 간격', 'Bar Thickness': '창살 두께',
+    'Bar Angle': '창살 각도', 'Cross Bar Spacing': '가로살 간격', 'Round Bars': '둥근 창살',
     'Mecha UI: Off': '메카 UI: 꺼짐',
     'Instances Only': '인스턴스만 (원본 숨김)',
     'Render All Shown': '보이는 것 모두 렌더 켜기',

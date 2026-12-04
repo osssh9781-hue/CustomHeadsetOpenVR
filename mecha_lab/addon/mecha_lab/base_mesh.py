@@ -58,6 +58,9 @@ PROFILES = (
     # 0.24.389 (user: "베이스 메쉬에 이렇게 박스 그리면 옆으로 된 원기둥 나오는 모드") last, so saved enum numbers stay
     ('CYLINDER', 'Side Cylinder', 'A cylinder lying on its side: the drawn box\'s long side is its length, the short '
      'side its diameter (it lies on the surface)', 'profile_cylinder', 'MESH_CYLINDER'),
+    # 0.24.393 (user: "내가 영역 그으면 그 영역 모양을 철창으로 만들어 주는 툴") last, so saved enum numbers stay
+    ('BARS', 'Bars', 'Iron bars in the drawn shape: a frame along the outline and bars across it (spacing, thickness, '
+     'angle, cross bars, round or square)', 'profile_bars', 'MOD_LATTICE'),
 )
 PROFILE_ITEMS = [(p[0], p[1], p[2], p[4], i) for i, p in enumerate(PROFILES)]
 SIDE_ITEMS = [
@@ -72,7 +75,8 @@ SETTING_KEYS = ('height', 'wall', 'bevel_width', 'bevel_segments', 'roundness', 
                 'outline_smooth', 'edge_round', 'peak', 'attach_curve', 'profile_sweep', 'section_width',
                 'section_rotation', 'section_twist', 'section_taper', 'line_corner', 'corner_radius', 'line_up',
                 'line_detail', 'line_end', 'mold_count', 'mold_thick', 'mold_width', 'mold_shape',
-                'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome')
+                'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome',
+                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round')
 SWEEP_KEY = 'mch_base_line_sweep'  # 0.24.103 serialized path + alpha loops for live rebuild
 DEPTH_KEY = 'mch_base_depth_guide'   # side-view polyline reshapes the base depth, kept live
 ATTACH_KEY = 'mch_base_attach'          # 0.24.57 Line: the ends stuck to the meshes where the line began / ended
@@ -85,7 +89,8 @@ CARRY_KEYS = ('profile', 'height', 'wall', 'bevel_width', 'bevel_segments', 'rou
               'bevel_sides', 'bevel_width_bottom', 'bevel_segments_bottom', 'bevel_link', 'puff', 'outline_smooth',
               'edge_round', 'section_rotation', 'section_twist', 'section_taper', 'line_corner', 'corner_radius', 'line_up',
               'line_detail', 'line_end', 'mold_count', 'mold_thick', 'mold_width', 'mold_shape',
-                'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome')
+                'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome',
+                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round')
 # 0.24.107 'profile_sweep' / 'section_width' are not carried: a Press Cut Alt+draw part (always a shape sweep) had
 # every later plain Base Mesh line turned into a shape sweep once one of its sliders was touched.
 
@@ -138,6 +143,20 @@ def _live_changed(self, context):
 class MCH_PG_BaseMesh(bpy.types.PropertyGroup):
     """Scene.mch_base = defaults for new shapes; Object.mch_base = live settings."""
     profile: EnumProperty(name='Profile', items=PROFILE_ITEMS, default='FLAT', update=_rebuild_update)
+    # 0.24.393 Bars (철창): the frame along the outline and the bars inside it
+    bars_spacing: FloatProperty(name='Bar Spacing', default=0.12, min=0.005, soft_max=2.0, precision=3, unit='LENGTH',
+                                update=_rebuild_update, description='Bars: from one bar to the next (centre to centre)')
+    bars_thick: FloatProperty(name='Bar Thickness', default=0.025, min=0.001, soft_max=0.5, precision=4, unit='LENGTH',
+                              update=_rebuild_update, description='Bars: how thick each bar is')
+    bars_frame: FloatProperty(name='Frame Width', default=0.04, min=0.0, soft_max=1.0, precision=4, unit='LENGTH',
+                              update=_rebuild_update, description='Bars: the frame along the outline (0 = no frame)')
+    bars_angle: FloatProperty(name='Bar Angle', default=0.0, soft_min=-math.pi, soft_max=math.pi, subtype='ANGLE',
+                              update=_rebuild_update, description='Bars: 0 = up and down the screen, 90 = across')
+    bars_cross: FloatProperty(name='Cross Bar Spacing', default=0.0, min=0.0, soft_max=2.0, precision=3,
+                              unit='LENGTH', update=_rebuild_update,
+                              description='Bars: cross bars across the bars, this far apart (0 = none)')
+    bars_round: BoolProperty(name='Round Bars', default=True, update=_rebuild_update,
+                             description='Bars: round bars (off = square)')
     height: FloatProperty(name='Height', default=0.2, min=0.0001, soft_max=10.0, precision=4,
                           unit='LENGTH', update=_rebuild_update,
                           description='Flat/Chamfer/Bevel: total thickness. Dome: bulge above the edge height')
@@ -1295,6 +1314,99 @@ def _add_side_cylinder(bm, outer, p):
                           matrix=mat)
 
 
+def _signed_area(loop):
+    return 0.5 * sum(loop[i - 1][0] * q[1] - q[0] * loop[i - 1][1] for i, q in enumerate(loop))
+
+
+def _line_spans(loops, o, d, c):
+    """Where the line {o + d * u + n * c} runs inside ``loops`` (even-odd): [(u0, u1)] along d."""
+    nx, ny = -d[1], d[0]
+    us = []
+    for lp in loops:
+        for i in range(len(lp)):
+            ax, ay = lp[i - 1]
+            bx, by = lp[i]
+            sa = (ax - o[0]) * nx + (ay - o[1]) * ny - c
+            sb = (bx - o[0]) * nx + (by - o[1]) * ny - c
+            if (sa > 0) == (sb > 0) or abs(sa - sb) < 1e-15:
+                continue
+            t = sa / (sa - sb)
+            px, py = ax + (bx - ax) * t, ay + (by - ay) * t
+            us.append((px - o[0]) * d[0] + (py - o[1]) * d[1])
+    us.sort()
+    return [(us[i], us[i + 1]) for i in range(0, len(us) - 1, 2) if us[i + 1] - us[i] > 1e-9]
+
+
+def _add_bar(bm, a, b, z, t, round_):
+    """One bar from ``a`` to ``b`` (2D) at height ``z``, ``t`` thick: a cylinder or a square rod."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    ln = math.hypot(dx, dy)
+    if ln < 1e-9:
+        return
+    ux, uy = dx / ln, dy / ln
+    rot = Matrix(((0.0, uy, ux), (0.0, -ux, uy), (1.0, 0.0, 0.0))).to_4x4()    # (local Z along the bar)
+    mat = Matrix.Translation(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, z)) @ rot
+    if round_:
+        bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=10, radius1=t / 2, radius2=t / 2,
+                              depth=ln, matrix=mat)
+    else:
+        bmesh.ops.create_cube(bm, size=1.0, matrix=mat @ Matrix.Diagonal((t, t, ln, 1.0)))
+
+
+def _add_bars(bm, outer, holes, p):
+    """0.24.393 Bars (철창): a frame ``Frame Width`` wide along the outline (and round each hole), ``Height`` deep;
+    bars ``Bar Spacing`` apart at ``Bar Angle`` (0 = up the screen) across the inside, their ends in the frame;
+    cross bars across them every ``Cross Bar Spacing`` (0 = none)."""
+    h = max(float(p.height), 1e-5)
+    fw, t, sp = float(p.bars_frame), float(p.bars_thick), max(float(p.bars_spacing), 1e-4)
+    outer = list(outer)
+    if _signed_area(outer) < 0:
+        outer.reverse()
+    inside = [outer]
+    if fw > 1e-9:
+        inner = offset_outline(outer, -fw)
+        ai = _signed_area(inner)
+        if ai <= 1e-12 or ai >= _signed_area(outer):         # (inset past the middle turns inside out)
+            raise cg.CutError('Bars: the frame is wider than the shape - make Frame Width smaller.')
+        _add_prism(bm, outer, [list(reversed(inner))], h)
+        inside = [inner]
+    for hole in holes:
+        ccw = list(reversed(hole)) if _signed_area(hole) < 0 else list(hole)
+        if fw > 1e-9:
+            ring = offset_outline(ccw, fw)
+            _add_prism(bm, ring, [list(reversed(ccw))], h)
+            inside.append(ring)
+        else:
+            inside.append(ccw)
+    pts = [q for lp in inside for q in lp]
+    cx = sum(q[0] for q in pts) / len(pts)
+    cy = sum(q[1] for q in pts) / len(pts)
+    reach = fw * 0.5                                    # (each end into the frame: they hold together)
+    z = h / 2.0
+    ang = float(p.bars_angle)
+    dirs = [((-math.sin(ang), math.cos(ang)), sp)]      # (0: along local Y - up the screen)
+    if float(p.bars_cross) > 1e-6:
+        dirs.append(((math.cos(ang), math.sin(ang)), float(p.bars_cross)))
+    n_bars = 0
+    for d, step in dirs:
+        nx, ny = -d[1], d[0]
+        cs = [(q[0] - cx) * nx + (q[1] - cy) * ny for q in pts]
+        lo, hi = min(cs), max(cs)
+        k0, k1 = math.ceil((lo + step * 0.25) / step), math.floor((hi - step * 0.25) / step)
+        if k1 - k0 > 4000:
+            raise cg.CutError('Bars: too many bars - make the spacing bigger.')
+        for k in range(k0, k1 + 1):
+            c = k * step
+            for u0, u1 in _line_spans(inside, (cx, cy), d, c):
+                u0, u1 = u0 - reach, u1 + reach
+                a = (cx + d[0] * u0 + nx * c, cy + d[1] * u0 + ny * c)
+                b = (cx + d[0] * u1 + nx * c, cy + d[1] * u1 + ny * c)
+                _add_bar(bm, a, b, z, t, bool(p.bars_round))
+                n_bars += 1
+    if n_bars == 0 and fw <= 1e-9:
+        raise cg.CutError('Bars: no bar fits - make the spacing smaller or the shape bigger.')
+
+
 def build_bmesh(groups, p, flip=False):
     """groups: [(outer CCW, [holes CW])] in local plane units. Returns a validated BMesh."""
     bm = bmesh.new()
@@ -1303,6 +1415,8 @@ def build_bmesh(groups, p, flip=False):
         for outer, holes in groups:
             if p.profile == 'CYLINDER':
                 _add_side_cylinder(bm, outer, p)
+            elif p.profile == 'BARS':
+                _add_bars(bm, outer, holes, p)
             elif p.profile == 'DOME':
                 _add_dome(bm, outer, holes, p)
             elif p.profile in PUFF_BUILT:

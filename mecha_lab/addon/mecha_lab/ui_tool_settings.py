@@ -778,6 +778,15 @@ def draw_base(layout, context):
         target.label(text='Cushion: puffy both sides, a seam around the edge', icon='INFO')
     elif p.profile == 'CYLINDER':           # 0.24.389
         target.label(text='Side Cylinder: box long side = length, short side = diameter', icon='INFO')
+    elif p.profile == 'BARS':               # 0.24.393 Bars (철창)
+        bc = target.column(align=True)
+        bc.prop(p, 'bars_spacing')
+        bc.prop(p, 'bars_thick')
+        bc.prop(p, 'bars_frame')
+        bc.prop(p, 'bars_angle')
+        bc.prop(p, 'bars_cross')
+        target.prop(p, 'bars_round')
+        target.label(text='Bars: a frame along the outline, bars across it (Height = frame depth)', icon='INFO')
     elif p.profile == 'FLAT':
         target.label(text='Flat: no bevel (choose Bevel / Chamfer for Bevel Sides)', icon='INFO')
     col.prop(p, 'offset')

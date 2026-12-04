@@ -31,8 +31,9 @@ def world(ob):
     return [ob.matrix_world @ v.co for v in ob.data.vertices]
 
 
-check('Side Cylinder is a Base Mesh profile (not a Creature one), listed last',
-      bm_mod.PROFILES[-1][0] == 'CYLINDER' and 'CYLINDER' not in bm_mod.CREATURE_PROFILES)
+_ids = [q[0] for q in bm_mod.PROFILES]
+check('Side Cylinder is a Base Mesh profile (not a Creature one), after the older ones',
+      'CYLINDER' in _ids and _ids.index('CYLINDER') >= len(_ids) - 2 and 'CYLINDER' not in bm_mod.CREATURE_PROFILES)
 # a wide box (like the user's): 400 x 140 px
 ob, msg = make([(300, 430), (700, 430), (700, 570), (300, 570)])
 check('made from a wide box, closed', ob is not None and non_manifold(ob) == 0, msg)
