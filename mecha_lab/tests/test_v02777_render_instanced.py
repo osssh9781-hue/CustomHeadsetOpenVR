@@ -90,4 +90,35 @@ qr.prepare(C, st)
 check(f'the instance itself hidden: its original stays out too ({orig.hide_render})', orig.hide_render)
 qr.restore()
 check('restore(): all back', not orig.hide_render and not plain.hide_render)
+# 0.24.384 (user's file: 103 parts with the eye on and the camera off, marked by an older Auto, after reopening the file)
+orig.hide_set(False)
+plain.hide_set(False)
+inst.hide_set(False)
+plain.hide_render = True
+plain[rh.MARK] = 1
+other = bpy.data.objects.new('EyeOffPart', bpy.data.meshes.new('EyeOffPart'))
+S.collection.objects.link(other)
+other.hide_set(True)
+other.hide_render = True
+other[rh.MARK] = 1
+rh._on_load()
+rh._after_load()
+check(f'after opening a file: a marked part with its eye on renders again ({not plain.hide_render}), a marked eye-off '
+      f'part stays off ({other.hide_render})', not plain.hide_render and not plain.get(rh.MARK) and other.hide_render)
+plain.hide_render = True
+plain[rh.MARK] = 1
+rh._LAST.clear()
+rh.sync(S, C.view_layer)
+check('the first Auto look after loading: the same', not plain.hide_render and other.hide_render)
+plain.hide_render = True
+plain[rh.MARK] = 1
+S.mch_hidden_auto = False
+other[rh.MARK] = 1
+other.hide_render = True
+plain.hide_render = True
+plain[rh.MARK] = 1
+qr.prepare(C, st)
+ok = not plain.hide_render
+qr.restore()
+check(f'Quick Render with Auto off: the marked eye-on part renders ({ok}) and stays on after', ok and not plain.hide_render)
 summary()

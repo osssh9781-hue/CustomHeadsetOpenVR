@@ -114,6 +114,34 @@ def _eyes_off(view_layer):
     return out
 
 
+def _in_layer(o, view_layer):
+    try:
+        return view_layer.objects.get(o.name) is o
+    except (ReferenceError, AttributeError):
+        return False
+
+
+def fix_marks(scene, view_layer):
+    """0.24.384 the cameras this turned off that should be on (eye on again, or what an instance shows) back on -
+    run before a render and after a file is opened, Auto on or off.  Returns how many."""
+    now = _eyes_off(view_layer)
+    shown = instanced(scene)
+    n = 0
+    _BUSY[0] = True
+    try:
+        for o in turned_off():
+            if (o.name not in now and _in_layer(o, view_layer)) or o.name in shown:
+                try:
+                    o.hide_render = False
+                    del o[MARK]
+                    n += 1
+                except (AttributeError, ReferenceError, KeyError):
+                    pass
+    finally:
+        _BUSY[0] = False
+    return n
+
+
 def auto_on(scene):
     return bool(getattr(scene, 'mch_hidden_auto', True))
 
@@ -136,7 +164,10 @@ def sync(scene, view_layer, first=False):
             if o is not None and not o.hide_render:
                 o.hide_render = True
                 o[MARK] = 1
-        for n in came_on | {n for n in shown if n in obs and obs[n].get(MARK)}:
+        # 0.24.384 (user's file: 103 parts eye on, camera off, after reopening the file) every part this turned off
+        # whose eye is on now goes back - not only the ones seen going on since the file was opened
+        back = {o.name for o in turned_off() if o.name not in now and _in_layer(o, view_layer)}
+        for n in came_on | back | {n for n in shown if n in obs and obs[n].get(MARK)}:
             o = obs.get(n)                            # (0.24.381 and an instance's original this had turned off)
             if o is not None and o.get(MARK):
                 o.hide_render = False
@@ -183,6 +214,19 @@ def _on_update(scene, depsgraph=None, force=False):
 
 def _on_load(*_a):
     _LAST.clear()
+    if not bpy.app.timers.is_registered(_after_load):
+        bpy.app.timers.register(_after_load, first_interval=0.1)
+
+
+def _after_load():
+    """0.24.384 a file opened: the cameras left off by an older version that should be on, back on."""
+    try:
+        sc, vl = bpy.context.scene, bpy.context.view_layer
+        if sc is not None and vl is not None:
+            fix_marks(sc, vl)
+    except (ReferenceError, AttributeError, RuntimeError):
+        pass
+    return None
 
 
 def _auto_upd(self, context):
@@ -337,6 +381,8 @@ def register():
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_after_load):
+        bpy.app.timers.unregister(_after_load)
     if bpy.app.timers.is_registered(_later):
         bpy.app.timers.unregister(_later)
     if _on_update in bpy.app.handlers.depsgraph_update_post:

@@ -539,6 +539,11 @@ def prepare(context, st):
     if scene.camera is None:
         restore()
         raise RuntimeError('No camera: look through the viewport (This View) or add a scene camera')
+    from . import render_hidden
+    try:                                          # 0.24.384 the cameras an older version left off by mistake, back on
+        render_hidden.fix_marks(scene, context.view_layer)
+    except (ReferenceError, AttributeError, RuntimeError):
+        pass
     obs = _render_objects(context, scene)
     shown = []
     plan = []
@@ -556,7 +561,6 @@ def prepare(context, st):
     # 0.24.383 (user: "카메라 켜져 있는데 렌더가 안 돼" - an arm of collection instances, Hidden Stay Hidden on) what a
     # rendered collection instance shows stays in: the original's eye off only hides the original in the viewport
     # (turned off here it left the instance's render too), and with Selected Only the instance selected is enough
-    from . import render_hidden
     keep = render_hidden.shown_by([ob for ob, hide in plan if not hide and ob.type == 'EMPTY'
                                    and ob.instance_type == 'COLLECTION'])
     for ob, hide in plan:
