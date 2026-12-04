@@ -210,7 +210,12 @@ def flow():
         D = min(max(xs) - min(xs), max(ys) - min(ys))
         H = max(zs) - min(zs)
         log('made', ob.name, ob.mch_base.profile, 'length %.2f diameter %.2f height %.2f bottom %.2f' % (L, D, H, min(zs)))
-        ok = ob.mch_base.profile == 'CYLINDER' and L > 1.8 * D and abs(H - D) < 0.05 * D and min(zs) > -0.2
+        # 0.24.391 (user: "표면 쪽에 붙어서"): drawn from a slanted view it still lies on the block's top
+        up = (ob.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+        wz = [(ob.matrix_world @ v.co).z for v in ob.data.vertices]
+        log('its up . the top normal %.4f, lowest world z %.4f (the top is z 0)' % (up.z, min(wz)))
+        ok = ob.mch_base.profile == 'CYLINDER' and L > 1.8 * D and abs(H - D) < 0.05 * D and up.z > 0.999 \
+            and -0.05 < min(wz) <= 0.0
     log('new objects', [o.name for o in new])
     # 0.24.390 (user: "파이는 것도 원기둥 옆면으로"): a REAL Alt + rectangle drag on the block -> a round channel
     for o in new:

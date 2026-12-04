@@ -41,9 +41,10 @@ xs, ys, zs = [q.x for q in p], [q.y for q in p], [q.z for q in p]
 L, D, H = max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)
 check(f'lies along the long side: length {L:.3f} > diameter {D:.3f}, round (height {H:.3f} = diameter)',
       L > 2.5 * D and abs(H - D) < 0.02 * D + 1e-4, (L, D, H))
-check('it lies on the drawn plane (bottom at the surface, toward the viewer)', abs(min(zs)) < 0.02 * D + 1e-4, min(zs))
+check('it lies on the drawn plane, sunk 5 % of its radius (no gap)', abs(min(zs) + 0.05 * D / 2) < 0.01 * D, min(zs))
 cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
-rad = [math.hypot(q.y - cy, q.z - H / 2) for q in p]
+zc = (max(zs) + min(zs)) / 2
+rad = [math.hypot(q.y - cy, q.z - zc) for q in p]
 check('the section is a circle (every side point at the radius)', rad and max(rad) - min(rad) < 0.01 * D, (min(rad), max(rad)))
 # live: a slider rebuilds it, still closed
 ob.mch_base.offset = 0.1
@@ -103,4 +104,28 @@ for mode in ('HEIGHT', 'THROUGH', 'RAMP', 'INSIDE', 'CUT'):
           f'(off by {max(off or [9]):.4f}), the block closed',
           'channel' in msg and abs(deep + 0.3) < 0.02 and off and max(off) < 0.01 and non_manifold(cube) == 0,
           msg)
+# 0.24.391 (user: "표면 쪽에 붙어서 만들어지게 해 줘"): over a tilted face it lies on that face (not facing the view)
+fresh()
+bpy.ops.mesh.primitive_cube_add(size=6, location=(0, 0, -3))
+tilt = C.active_object
+tilt.rotation_euler = (math.radians(30), 0, 0)
+C.view_layer.update()
+tilt.select_set(False)
+C.scene.mch_base.profile, C.scene.mch_base.alt_mode = 'CYLINDER', 'HEIGHT'
+C.scene.mch_base.surface_align = False
+before = set(bpy.data.objects)
+msg = bm_mod.perform_base(C, [[(300, 470), (700, 470), (700, 530), (300, 530)]], TOP)
+new = [o for o in bpy.data.objects if o not in before]
+face_n = (tilt.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+if new:
+    ob4 = new[0]
+    up = (ob4.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+    # its lowest point against the tilted face: just under it (touching, no gap)
+    top_pt = tilt.matrix_world @ Vector((0, 0, 3))
+    gaps = [((ob4.matrix_world @ v.co) - top_pt).dot(face_n) for v in ob4.data.vertices]
+    check(f'over a face tilted 30 deg: lies on it (its up . the face normal {up.dot(face_n):.3f}), touching '
+          f'(lowest {min(gaps):.3f} under the face, top {max(gaps):.3f})',
+          up.dot(face_n) > 0.999 and -0.05 < min(gaps) < 0.0 and max(gaps) > 0.3, msg)
+else:
+    check('over a face tilted 30 deg: made', False, msg)
 summary()

@@ -1287,7 +1287,10 @@ def _add_side_cylinder(bm, outer, p):
     segs = max(12, min(64, int(getattr(p, 'resolution', 28)) + 4))
     # local Z of the cone -> the long axis (in the plane), centre at the box centre, raised by the radius
     rot = Matrix(((0.0, uy, ux), (0.0, -ux, uy), (1.0, 0.0, 0.0))).to_4x4()
-    mat = Matrix.Translation((cx, cy, r)) @ rot
+    # 0.24.391 sunk a little into the surface (no gap, also on a curved one): 5 % of the radius, or as deep as the
+    # surface falls away under the box (Stick to Surface's measure), at most half the radius
+    sink = min(0.5 * r, max(0.05 * r, float(getattr(p, 'embed', 0.0))))
+    mat = Matrix.Translation((cx, cy, r - sink)) @ rot
     bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segs, radius1=r, radius2=r, depth=length,
                           matrix=mat)
 
@@ -1316,7 +1319,8 @@ def build_bmesh(groups, p, flip=False):
             bm, notes = _profile_rims(bm, _NoBevelUnder(p), flip)
             LAST_NOTES.extend(notes)
             _flag_rows(bm, p.height)
-        embed = getattr(p, 'embed', 0.0) if p.profile not in PUFF_BUILT else 0.0   # centred on the plane
+        embed = getattr(p, 'embed', 0.0) if p.profile not in PUFF_BUILT and p.profile != 'CYLINDER' else 0.0
+        # (centred on the plane; 0.24.391 Side Cylinder sinks itself)
         if embed > 0:
             # Stick to Surface: the bottom reaches into the surface (no gap on curves)
             for v in bm.verts:
@@ -3384,7 +3388,9 @@ def frame_for(context, projector, screen_groups, allow_invert=True):
     """(origin, X, Y, N, embed): on the surface under the outline when Stick
     to Surface is on and there is one, else facing the view (embed 0)."""
     p = scene_defaults(context)
-    sf = surface_frame(context, projector, screen_groups, p.height) if getattr(p, 'surface_align', False) else None
+    # 0.24.391 (user: "표면 쪽에 붙어서 만들어지게 해 줘") Side Cylinder always lies on the surface under it
+    stick = getattr(p, 'surface_align', False) or getattr(p, 'profile', '') == 'CYLINDER'
+    sf = surface_frame(context, projector, screen_groups, p.height) if stick else None
     if sf is None:
         sf = (*plane_frame(context, projector, screen_groups), 0.0)
     if allow_invert and getattr(p, 'invert_height', False):   # 0.24.37 Invert: the height grows back from the drawn plane
