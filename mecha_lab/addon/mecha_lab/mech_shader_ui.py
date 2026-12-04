@@ -1003,6 +1003,7 @@ def quick_render_section(b, context, x, width):
         row(b, sx, sw, [prop_cell(st, 'fast_shading', 'Fast Shading'), prop_cell(st, 'clay', 'Clay')])
         row(b, sx, sw, [prop_cell(st, 'selected_only', 'Selected Only'), prop_cell(st, 'transparent', 'Transparent')])
         row(b, sx, sw, [prop_cell(st, 'hidden_stay_hidden', 'Hidden Stay Hidden'), prop_cell(st, 'save', 'Save')])
+        row(b, sx, sw, [button('Render Check', 'mch.render_check'), button('Instances Only', 'mch.instance_only')])   # 0.24.387
     q = qr.QUALITY[st.quality]
     section(b, 'quick_render', 'Quick Render (Cycles)', x, width, fill, summary=q['label'],
             colour=COLOURS['quick_render'])

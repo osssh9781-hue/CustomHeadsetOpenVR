@@ -380,6 +380,8 @@ REASONS = {
     'inst_src': ('its folder\'s camera off - it is what a shown instance shows, so the instance is out too '
                  '(Instances Only hides the originals and keeps the instances)',
                  '폴더 카메라 꺼짐 - 보이는 인스턴스의 원본 폴더라 인스턴스도 빠짐 (원본만 숨기려면 "인스턴스만")'),
+    'stray': ('renders where hidden originals are, but is not in their folder - part of it? select it, M into the folder',
+              '숨긴 원본 자리에서 렌더되는데 그 폴더에 없음 - 원본 일부면 선택된 상태에서 M 으로 폴더에 넣기'),
     'ray': ('Visibility > Camera ray off', '가시성 > 카메라 레이 꺼짐'),
     'holdout': ('Holdout on (renders as a hole)', '홀드아웃 켜짐 (구멍으로 렌더)'),
     'layer': ('its folder is Holdout / Indirect Only in the view layer', '뷰 레이어에서 폴더가 홀드아웃 / 간접 전용'),
@@ -498,6 +500,68 @@ def render_check(context):
             walk_inst(o.instance_collection, o.name, set())
         elif o.instance_type == 'COLLECTION' and why:
             add(o, why)
+    for o, cname in strays(context):
+        add(o, [('stray', cname)])
+    return out
+
+
+def _box(objs):
+    from mathutils import Vector
+    lo, hi = None, None
+    for o in objs:
+        if o.type not in KINDS:
+            continue
+        try:
+            pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        except (AttributeError, ReferenceError):
+            continue
+        for p in pts:
+            lo = p.copy() if lo is None else Vector(map(min, lo, p))
+            hi = p.copy() if hi is None else Vector(map(max, hi, p))
+    return lo, hi
+
+
+def strays(context):
+    """0.24.387 (user: the piece left in the middle after Instances Only) parts that render where the hidden originals
+    of a collection instance are, but are not in that folder.  [(object, folder name)]"""
+    from mathutils import Vector
+    scene, vl = context.scene, context.view_layer
+    out, seen = [], set()
+    folders = {}
+    for o in scene.objects:
+        c = getattr(o, 'instance_collection', None)
+        if o.instance_type == 'COLLECTION' and c is not None:
+            folders[c.name] = c
+    for c in folders.values():
+        members = _deep(c)
+        names = {m.name for m in members}
+        try:
+            shown = [m for m in members if vl.objects.get(m.name) is m and m.visible_get()]
+        except RuntimeError:
+            shown = []
+        if shown or not members:                       # (originals shown: nothing hides there)
+            continue
+        lo, hi = _box(members)
+        if lo is None:
+            continue
+        pad = max((hi - lo).length * 0.02, 1e-4)
+        lo, hi = lo - Vector((pad,) * 3), hi + Vector((pad,) * 3)
+        for o in vl.objects:
+            if o.name in names or o.name in seen or o.type not in KINDS or o.hide_render:
+                continue
+            if o.type == 'MESH' and not len(o.data.vertices):
+                continue                               # (nothing to render)
+            try:
+                if not o.visible_get():
+                    continue
+            except RuntimeError:
+                continue
+            a, b = _box([o])
+            if a is None:
+                continue
+            if all(lo[i] <= a[i] and b[i] <= hi[i] for i in range(3)):   # (all of it inside the originals' box)
+                seen.add(o.name)
+                out.append((o, c.name))
     return out
 
 
@@ -516,7 +580,7 @@ def render_check_fix(context):
             left += 1
             continue
         keys = {k for k, _d in why}
-        if keys <= {'mod'}:
+        if keys <= {'mod', 'stray'}:
             continue
         try:
             if keys & {'camera', 'inst_obj'} and o.hide_render:
@@ -573,6 +637,16 @@ class MCH_OT_render_check(bpy.types.Operator):
         ko = i18n.lang() == 'KO'
         lines = check_lines(context, ko)
         print('\n'.join(lines))
+        st = strays(context)
+        if st:                                         # (0.24.387 the pieces left where originals hide: selected)
+            for o in list(context.selected_objects):
+                o.select_set(False)
+            for o, _c in st:
+                try:
+                    o.select_set(True)
+                except RuntimeError:
+                    pass
+            context.view_layer.objects.active = st[0][0]
         LAST_CHECK[:] = lines
         try:
             context.window_manager.clipboard = '\n'.join(lines)
@@ -701,6 +775,17 @@ class MCH_OT_instance_only(bpy.types.Operator):
         if not done:
             self.report({'WARNING'}, 'No collection instance (select one)')
             return {'CANCELLED'}
+        st = strays(context)
+        if st:                                       # 0.24.387 pieces left where the originals were: selected + said
+            for o in list(context.selected_objects):
+                o.select_set(False)
+            for o, _c in st:
+                o.select_set(True)
+            context.view_layer.objects.active = st[0][0]
+            self.report({'WARNING'}, f'Originals out ({", ".join(done)}) - {len(st)} piece(s) left where they were, not '
+                                     f'in the folder (selected: {", ".join(o.name for o, _c in st[:4])}) - part of it? '
+                                     f'M into the folder')
+            return {'FINISHED'}
         self.report({'INFO'}, f'Originals out, instances kept: {", ".join(done)} (Outliner checkbox: edit them again)')
         return {'FINISHED'}
 

@@ -97,6 +97,22 @@ drawn = [i.object.original.name for i in dg.object_instances if i.is_instance an
 check(f'Instances Only ({r}): the original hidden ({not p1.visible_get()}), the folder excluded, its camera on, '
       f'the instance still shows it ({drawn})', r == {'FINISHED'} and not p1.visible_get() and lc and lc[0].exclude
       and not kit.hide_render and drawn == ['KitPart'] and list(p1.users_collection) == [kit])
+# 0.24.387 (user's render: a piece left in the middle) a part where the hidden originals are, not in their folder
+stray = cube('StrayBit', S.collection, (0, 0, 0))
+stray.scale = (0.3, 0.3, 0.3)
+far = cube('FarPart', S.collection, (30, 0, 0))
+p1.scale = (2, 2, 2)
+p1.data.from_pydata([(-1, -1, -1), (1, 1, 1)], [], [])
+stray.data.from_pydata([(-1, -1, -1), (1, 1, 1)], [], [])
+far.data.from_pydata([(-1, -1, -1), (1, 1, 1)], [], [])
+C.view_layer.update()
+st = [(o.name, c) for o, c in rh.strays(C)]
+check(f'the piece left where the originals were is found: {st}', st == [('StrayBit', 'Kit')])
+r = bpy.ops.mch.render_check()
+rows = {o.name: [k for k, _d in w] for o, w, _ok in rh.render_check(C)}
+check(f'Render Check lists it ({rows.get("StrayBit")}) and selects it', rows.get('StrayBit') == ['stray']
+      and stray.select_get() and not far.select_get())
 lc[0].exclude = False
-check('the folder\'s checkbox on again: the original back to edit', p1.visible_get())
+check('the folder\'s checkbox on again: the original back to edit (and no piece called left over)',
+      p1.visible_get() and rh.strays(C) == [])
 summary()
