@@ -80,4 +80,27 @@ zs = [(cube.matrix_world @ v.co).z for v in cube.data.vertices]
 low = min(z for z in zs if z > -3.9)
 check(f'Alt: a round channel in the block ({len(cube.data.vertices)} points, deepest {low:.2f} = radius 0.3 down)',
       'channel' in msg and non_manifold(cube) == 0 and abs(low + 0.3) < 0.02, (msg, low))
+# 0.24.390 (user: "원기둥 모드는 파이는 것도 원기둥 옆면으로"): the real Alt + draw path, every Alt setting -> a round channel
+for mode in ('HEIGHT', 'THROUGH', 'RAMP', 'INSIDE', 'CUT'):
+    fresh()
+    bpy.ops.mesh.primitive_cube_add(size=4, location=(0, 0, -2))
+    cube = C.active_object
+    C.view_layer.objects.active = cube
+    cube.select_set(True)
+    C.scene.mch_settings.mch_active_tool = 'BASE'
+    s_ = C.scene.mch_base
+    s_.profile, s_.sketch, s_.alt_mode = 'CYLINDER', False, mode
+    try:
+        msg = bm_mod.perform_base(C, [[(300, 470), (700, 470), (700, 530), (300, 530)]], TOP, cutter=True,
+                                  targets=[cube])
+    except cg.CutError as ex:
+        msg = 'ERROR ' + str(ex)
+    pts = [cube.matrix_world @ v.co for v in cube.data.vertices]
+    groove = [q for q in pts if q.z < -1e-4 and q.z > -1.0]
+    deep = min((q.z for q in groove), default=0.0)
+    off = [abs(math.hypot(q.y, q.z) - 0.3) for q in groove]
+    check(f'Alt ({mode}): a round channel along the box - deepest {deep:.3f} (radius 0.3), its section a circle '
+          f'(off by {max(off or [9]):.4f}), the block closed',
+          'channel' in msg and abs(deep + 0.3) < 0.02 and off and max(off) < 0.01 and non_manifold(cube) == 0,
+          msg)
 summary()

@@ -3410,6 +3410,27 @@ def _local_groups(context, loops, projector, allow_invert=True):
     return groups, frame, screen_groups, embed
 
 
+def _cylinder_channel(context, loops, projector, p, targets):
+    """0.24.390 Alt with Side Cylinder: the cylinder laid on the surface under the drawn box (its axis on the
+    surface: half of it in the mesh) and taken out - a round channel, whatever the Alt setting."""
+    screen_groups = cg.prepare_loops(loops)
+    sf = surface_frame(context, projector, screen_groups, p.height)
+    if sf is None:
+        sf = (*plane_frame(context, projector, screen_groups), 0.0)
+    origin, x, y, n, _embed = sf
+
+    def to_local(q):
+        v = _plane_point(projector, q, origin, n) - origin
+        return (v.dot(x), v.dot(y))
+    groups = [([to_local(q) for q in outer], [[to_local(q) for q in h] for h in holes])
+              for outer, holes in screen_groups]
+    groups = cg.organize_loops([lp for outer, holes in groups for lp in [outer] + holes])
+    frame = Matrix.Identity(4)
+    for r in range(3):
+        frame[r][0], frame[r][1], frame[r][2], frame[r][3] = x[r], y[r], n[r], origin[r]
+    return _perform_cutter(context, groups, frame, p, projector, screen_groups, targets)
+
+
 def perform_base(context, loops, projector, cutter=False, targets=None, attach=None, path=None,
                  sweep_style=None, section_width=None, section_height=None, section_rest=False,
                  section_rotation=None):
@@ -3428,6 +3449,10 @@ def perform_base(context, loops, projector, cutter=False, targets=None, attach=N
         defaults = _WithSectionStyle(defaults, sweep_style, section_width, section_height, section_rest,
                                      section_rotation)
     creature = defaults.profile in CREATURE_PROFILES
+    if cutter and defaults.profile == 'CYLINDER':
+        # 0.24.390 (user: "원기둥 모드는 파이는 것도 원기둥 옆면으로") every Alt way carves the cylinder's side: a
+        # round channel along the drawn box, lying on the surface under it
+        return _cylinder_channel(context, loops, projector, defaults, targets)
     if not cutter and path is not None and not creature and defaults.profile_sweep != 'OFF':
         return _create_section_sweep(context, loops, projector, path, defaults, attach)
     if cutter and not creature and getattr(defaults, 'alt_mode', 'HEIGHT') == 'CUT':
@@ -4052,7 +4077,7 @@ def sketch_commit(context, cutter=False):
         from . import mold_cut as _mcm
         p = _mcm.NoMold(p)
     creature = p.profile in CREATURE_PROFILES
-    like_cut = getattr(p, 'alt_mode', 'HEIGHT') == 'CUT'
+    like_cut = getattr(p, 'alt_mode', 'HEIGHT') == 'CUT' and p.profile != 'CYLINDER'   # (0.24.390 a round channel)
     on_surface = p.profile in SURFACE_CARVE        # 0.24.38 Carve Height / Through follow the surface here too
     proj = _view_projector(context) if cutter and not creature and (like_cut or on_surface) else None
     if cutter and proj is not None:

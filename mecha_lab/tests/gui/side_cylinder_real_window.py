@@ -212,7 +212,58 @@ def flow():
         log('made', ob.name, ob.mch_base.profile, 'length %.2f diameter %.2f height %.2f bottom %.2f' % (L, D, H, min(zs)))
         ok = ob.mch_base.profile == 'CYLINDER' and L > 1.8 * D and abs(H - D) < 0.05 * D and min(zs) > -0.2
     log('new objects', [o.name for o in new])
-    log('RESULT', 'OK' if ok else 'FAIL')
+    # 0.24.390 (user: "파이는 것도 원기둥 옆면으로"): a REAL Alt + rectangle drag on the block -> a round channel
+    for o in new:
+        bpy.data.objects.remove(o)
+    with C.temp_override(window=w, area=a, region=r):
+        rv = sp3.region_3d
+        rv.view_location = (0.0, 0.0, -0.5)
+        rv.view_distance = 11.0
+    yield from wait_draws(3)
+    n0 = len(block.data.vertices)
+    b0, b1 = screen_xy((-1.2, 0.6, 0.0)), screen_xy((1.2, 1.2, 0.0))
+    xdo('mousemove', *b0)
+    yield 0.4
+    xdo('keydown', 'alt')
+    yield 0.2
+    xdo('mousedown', 1)
+    yield 0.3
+    for k in range(1, 11):
+        xdo('mousemove', int(b0[0] + (b1[0] - b0[0]) * k / 10), int(b0[1] + (b1[1] - b0[1]) * k / 10))
+        yield 0.06
+    yield 0.3
+    xdo('mouseup', 1)
+    yield 0.2
+    xdo('keyup', 'alt')
+    yield 2.5
+    pts = [block.matrix_world @ v.co for v in block.data.vertices]
+    groove = [q for q in pts if -1.0 < q.z < -1e-3]
+    deep = min((q.z for q in groove), default=0.0)
+    # (a round channel: every groove point the same distance from its axis, which lies on the top - a flat pocket
+    #  would have a flat floor and straight walls)
+    import numpy as np
+    g = np.array([(q.x, q.y) for q in groove]) if groove else np.zeros((0, 2))
+    spread = 9.0
+    if len(g) > 6:
+        c = g.mean(axis=0)
+        u = np.linalg.svd(g - c)[2][0]                      # the channel's long direction
+        side = (g - c) @ np.array([-u[1], u[0]])
+        sides = np.array([math.hypot(sd, q.z) for sd, q in zip(side, groove)])
+        spread = float(sides.max() - sides.min())
+    ok2 = len(block.data.vertices) > n0 + 20 and spread < 0.05 * max(-deep, 1e-6) and deep < -0.05
+    log('Alt drag: block points %d -> %d, deepest %.3f, groove points off the round by %.4f'
+        % (n0, len(block.data.vertices), deep, spread))
+    ui_bars.UI_OFF[0] = True
+    with C.temp_override(window=w, area=a, region=r):
+        rv = sp3.region_3d
+        rv.view_location = (0.0, 1.0, -0.3)
+        rv.view_rotation = Euler((1.15, 0.0, 0.35)).to_quaternion()
+        rv.view_distance = 5.5
+    xdo('mousemove', 30, 540)
+    yield from wait_draws(3)
+    shot('channel.png')
+    ui_bars.UI_OFF[0] = False
+    log('RESULT', 'OK' if (ok and ok2) else 'FAIL')
     bpy.ops.wm.quit_blender()
     yield 1.0
 
