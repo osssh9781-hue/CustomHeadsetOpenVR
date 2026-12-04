@@ -317,6 +317,8 @@ def box(context, k=None):
     frame (the dock's and the boxes' layout with it) - now only when something on screen changed."""
     import time
     from . import ui_gpu as G, ui_bars
+    if ui_bars.UI_OFF[0]:                            # 0.24.388 the Mecha UI off (top left button)
+        return None
     region = getattr(context, 'region', None)
     kk = G.ui_factor(context) if k is None else k
     try:

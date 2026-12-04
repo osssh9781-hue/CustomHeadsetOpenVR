@@ -205,6 +205,9 @@ class MCH_OT_material_over(bpy.types.Operator):
     bl_label = 'Layer Over My Material'
     bl_options = {'REGISTER', 'UNDO'}
     kind: bpy.props.EnumProperty(items=KINDS, default='MECH')
+    every: bpy.props.BoolProperty(name='Every Part With It', default=True,
+                                  description='Every part that has your material gets the new one (the parts you '
+                                              'linked it to stay linked); off: only the selected parts')
     preset: bpy.props.StringProperty(default='', description='Mech: the material preset; Creature: the condition')
 
     def execute(self, context):
@@ -215,6 +218,8 @@ class MCH_OT_material_over(bpy.types.Operator):
             self.report({'WARNING'}, 'Over My Material: the active part needs a material of your own')
             return {'CANCELLED'}
         obs = ms._targets(context)
+        if self.every:                               # 0.24.388 (user: "기존에 링크 해 놨던 게 다 끊기는데") the parts
+            obs += [o for o in ms.users_of(src) if o not in obs]   # sharing it keep sharing: all get the new one
         mat = make(src, self.kind)
         if self.kind == 'MECH':
             ms.build(mat)
@@ -236,7 +241,7 @@ class MCH_OT_material_over(bpy.types.Operator):
 
 
 class MCH_OT_material_over_back(bpy.types.Operator):
-    """Your own material back on the selected parts (the one this was laid over)"""
+    """Your own material back (the one this was laid over) - on every part that has this one"""
     bl_idname = 'mch.material_over_back'
     bl_label = 'Back to My Material'
     bl_options = {'REGISTER', 'UNDO'}
@@ -250,7 +255,7 @@ class MCH_OT_material_over_back(bpy.types.Operator):
             self.report({'WARNING'}, 'Back to Mine: this material is not laid over one of yours (or yours is gone)')
             return {'CANCELLED'}
         n = 0
-        for o in ms._targets(context):
+        for o in set(ms._targets(context)) | set(ms.users_of(mat)):   # (0.24.388 every part sharing it, as it went on)
             for sl in o.material_slots:
                 if sl.material == mat:
                     sl.material = src

@@ -279,6 +279,9 @@ def current(context):
     """(items, grip, rows) for drawing, or (None, None, None)."""
     if not visible(context) or context.region is None:
         return None, None, None
+    from . import ui_bars
+    if ui_bars.UI_OFF[0]:                            # 0.24.388 the Mecha UI off (top left button)
+        return None, None, None
     from .ui_gpu import ui_factor
     k = ui_factor(context)
     its = items(context)

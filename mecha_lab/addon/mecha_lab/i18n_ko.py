@@ -6934,6 +6934,8 @@ KO = {
     'Render Again (#)': '다시 렌더 (#)',
     'Render Selected': '선택한 것 렌더 켜기',
     'Render Check': '렌더 검사',
+    'Mecha UI: On': '메카 UI: 켜짐',
+    'Mecha UI: Off': '메카 UI: 꺼짐',
     'Instances Only': '인스턴스만 (원본 숨김)',
     'Render All Shown': '보이는 것 모두 렌더 켜기',
     'Render Selected (': '선택한 것 렌더 켜기 (',

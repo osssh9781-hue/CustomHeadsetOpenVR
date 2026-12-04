@@ -588,7 +588,39 @@ def _row_h(context, k, region_w=None):
         return 0.0
 
 
+# 0.24.388 (user: "메카랩 UI 한 번에 껐다 켜는 버튼도 만들어 줘, 왼쪽 위에") one button in the top left corner: every
+# Mecha Lab card off (only this button stays) / back on
+UI_OFF = [False]
+
+
+def ui_toggle_item(context, region, k):
+    from .mecha_menu import Item
+    if not ts.is_mecha_workspace(getattr(context, 'workspace', None)):
+        return None                               # (Blender's own screens: nothing of ours there)
+    w, h = 118 * k, 26 * k
+    x = left_inset(context) + 12 * k
+    y = region.height - 84 * k - h               # (under Blender's view name / object text in that corner)
+    off = UI_OFF[0]
+    p = 4 * k                                     # (its own card: a click is looked for in the card under the mouse)
+    return [Item('card', x - p, y - p, w + 2 * p, h + 2 * p),
+            Item('seg', x, y, w, h, 'Mecha UI: Off' if off else 'Mecha UI: On', '', not off, True,
+                 ('op', 'mch.ui_toggle', {}))]
+
+
 def _build_all(context, region, k):
+    try:
+        tog = ui_toggle_item(context, region, k)
+    except Exception:                                 # (never lose the UI for it)
+        tog = None
+    if UI_OFF[0] and tog is not None:
+        return tog
+    out = _build_all_cards(context, region, k)
+    if tog is not None:
+        out = list(out) + tog
+    return out
+
+
+def _build_all_cards(context, region, k):
     out = []
     try:
         from . import zb_sculpt, zb_ui
@@ -1176,7 +1208,27 @@ class MCH_OT_ui_menu_release(bpy.types.Operator):
         return {'RUNNING_MODAL'}
 
 
-CLASSES = (MCH_OT_ui_hover, MCH_OT_ui_scroll, MCH_PT_ui_value, MCH_OT_ui_colour, MCH_OT_toggle_language, MCH_MT_ui_choice, MCH_OT_side_page, MCH_OT_menu_fold,
+class MCH_OT_ui_toggle(bpy.types.Operator):
+    """Every Mecha Lab card on the viewport off (only this button stays) / back on"""
+    bl_idname = 'mch.ui_toggle'
+    bl_label = 'Mecha UI On / Off'
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        UI_OFF[0] = not UI_OFF[0]
+        _MEMO.update(key=None, time=0.0, items=[])
+        try:
+            for win in context.window_manager.windows:
+                for area in win.screen.areas:
+                    if area.type == 'VIEW_3D':
+                        area.tag_redraw()
+        except (AttributeError, ReferenceError):
+            pass
+        self.report({'INFO'}, 'Mecha UI off (top left: on again)' if UI_OFF[0] else 'Mecha UI on')
+        return {'FINISHED'}
+
+
+CLASSES = (MCH_OT_ui_toggle, MCH_OT_ui_hover, MCH_OT_ui_scroll, MCH_PT_ui_value, MCH_OT_ui_colour, MCH_OT_toggle_language, MCH_MT_ui_choice, MCH_OT_side_page, MCH_OT_menu_fold,
            MCH_OT_ui_menu_release)
 _keymaps = []
 
