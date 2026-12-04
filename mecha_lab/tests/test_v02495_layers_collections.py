@@ -98,6 +98,12 @@ for inst in dg.object_instances:
 check('... the copy is the mirror image across X (the parts at x 1.5 .. 3.5: the copy at -3.5 .. -1.5), sub-collection '
       'parts too', xs and abs(min(xs) + 3.5) < 1e-4 and abs(max(xs) + 1.5) < 1e-4 and len(xs) == 3 * 8,
       (min(xs) if xs else None, max(xs) if xs else None, len(xs)))
+# 0.24.395 (user: "레이어 탭 그룹 접혀 있는 게 디폴트") a group starts folded: only its row; its arrow opens it
+check('... a group starts folded in the Layers panel (only its row)', rows() == [('Robot', 0, 'GROUP'), ('Rock', 0, 'OBJ')],
+      rows())
+gfold = next(i for i in lp.content(C, 0.0, 270.0, 1.0)[0] if i.kind == 'lfold' and i.action[1] == 'LAYERS:grp:Robot')
+check('... its arrow shows it closed', not gfold.on)
+side_panel.toggle_fold(gfold.action[1], gfold.action[2])         # (what a click on the arrow does)
 its = lp.content(C, 0.0, 270.0, 1.0)[0]
 grow = next(i for i in its if i.kind == 'lrow' and i.label == 'Robot')
 check('... in the Layers panel: the group row in its place (its Mirror button lit, no badge saying it again: the name '

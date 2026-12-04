@@ -119,7 +119,7 @@ def tree(context, sc=None):
 
     def add(ob, depth):
         is_g = groups.is_group(ob)
-        fold = is_g and side_panel.folded(TOOL, 'grp:' + ob.name)
+        fold = is_g and side_panel.folded(TOOL, 'grp:' + ob.name, True)   # 0.24.395 groups start folded
         out.append((ob, depth, is_g, fold, 'GROUP' if is_g else 'OBJ'))
         if is_g and not fold:
             coll = groups.collection_of(ob)
@@ -391,7 +391,7 @@ def content(context, x, width, k):
         is_c = kind == 'COLL'
         if is_g or is_c:
             out.append(Item('lfold', ix, y, 16 * k, rh, '', '', not fold, True,
-                            ('fold', f'{TOOL}:{"coll" if is_c else "grp"}:{ob.name}', False)))
+                            ('fold', f'{TOOL}:{"coll" if is_c else "grp"}:{ob.name}', not is_c)))
         right = x + width
         right = small(right, 'Hide' if not hidden else 'Show', 'eye_off' if hidden else 'eye', False,
                       ('op', 'mch.layer_eye', {'name': ob.name, 'coll': is_c}))

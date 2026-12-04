@@ -126,6 +126,13 @@ check('... above the menu + actions when the menu leaves no room beside it; the 
 
 # --- layers panel ------------------------------------------------------------------------------------------------
 lay = lp.items(CTX, W, H, 1.0)
+# 0.24.395 (user: "레이어 탭 그룹 접혀 있는 게 디폴트") a group starts folded: its row only; a click on its arrow opens it
+names0 = [i.label for i in lay if i.kind == 'lrow']
+gf = next(i for i in lay if i.kind == 'lfold')
+check('Layers panel: a group starts folded (its parts not listed, the arrow closed)',
+      'Arm_L' in names0 and 'Hand_L' not in names0 and not gf.on, names0)
+ub.run(CTX, gf)
+lay = lp.items(CTX, W, H, 1.0)
 lrows = [i for i in lay if i.kind == 'lrow']
 names = [i.label for i in lrows]
 check('Layers panel on the left: groups first with their parts under them, then the loose parts',
