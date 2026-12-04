@@ -289,7 +289,9 @@ def toolbar_cells2(context):
     """0.24.382 a row of its own: the selected ones' cameras on."""
     n = selected_off(context)
     return [(f'Render Selected ({n})', ('op', 'mch.render_selected', {}), n > 0),
-            ('Render Check', ('op', 'mch.render_check', {}), True)]
+            ('Render Check', ('op', 'mch.render_check', {}), True),
+            ('Instances Only', ('op', 'mch.instance_only', {}), any(o.instance_type == 'COLLECTION'
+                                                                     for o in context.scene.objects))]
 
 
 def _with_shown(objs):
@@ -375,6 +377,9 @@ REASONS = {
     'folder': ('its folder\'s camera off', '폴더 (컬렉션) 카메라 꺼짐'),
     'inst_obj': ('an original of a shown instance: camera off', '보이는 인스턴스의 원본: 카메라 꺼짐'),
     'inst_folder': ('a folder inside a shown instance: camera off', '보이는 인스턴스 안의 폴더: 카메라 꺼짐'),
+    'inst_src': ('its folder\'s camera off - it is what a shown instance shows, so the instance is out too '
+                 '(Instances Only hides the originals and keeps the instances)',
+                 '폴더 카메라 꺼짐 - 보이는 인스턴스의 원본 폴더라 인스턴스도 빠짐 (원본만 숨기려면 "인스턴스만")'),
     'ray': ('Visibility > Camera ray off', '가시성 > 카메라 레이 꺼짐'),
     'holdout': ('Holdout on (renders as a hole)', '홀드아웃 켜짐 (구멍으로 렌더)'),
     'layer': ('its folder is Holdout / Indirect Only in the view layer', '뷰 레이어에서 폴더가 홀드아웃 / 간접 전용'),
@@ -469,6 +474,9 @@ def render_check(context):
             else:
                 walk_inst(ch, path, done)
 
+    used_off = {o.instance_collection.name for o in vl.objects
+                if o.instance_type == 'COLLECTION' and o.instance_collection is not None
+                and o.instance_collection.hide_render}
     for o in vl.objects:
         try:
             if not o.visible_get():
@@ -477,8 +485,8 @@ def render_check(context):
             continue
         why = own(o) if (o.type in KINDS or o.instance_type == 'COLLECTION') else []
         f = _folder_off(o, par)
-        if f is not None:
-            why.append(('folder', f.name))
+        if f is not None:                                 # (0.24.386 the folder a shown instance shows: say so)
+            why.append(('inst_src' if f.name in used_off else 'folder', f.name))
         for c in o.users_collection:
             h, ind = flags.get(c.name, (False, False))
             if h or ind:
@@ -523,6 +531,10 @@ def render_check_fix(context):
                     f.hide_render = False
                     f = _folder_off(o, par)
             for k, d in why:
+                if k == 'inst_src':
+                    c = bpy.data.collections.get(d)
+                    if c is not None and c.library is None:
+                        c.hide_render = False
                 if k == 'inst_folder':
                     c = bpy.data.collections.get(d.rsplit(' > ', 1)[-1])
                     if c is not None and c.library is None:
@@ -611,7 +623,89 @@ class MCH_OT_render_check_fix(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (MCH_OT_hidden_auto, MCH_OT_hidden_no_render, MCH_OT_render_again, MCH_OT_render_selected,
+# --- 0.24.386 Instances Only (user: "컬렉션 원본이 렌더 오브젝트 앞에 있어서 계속 보여서 끈 거야") ------------------
+# The originals of a collection instance out of the view (viewport and renders) while the instances still show:
+# their folder is put in the scene's tree (if it was not), the originals stay only in it, and the folder is
+# excluded from the view layer (its checkbox in the Outliner off - tick it again to edit the originals).
+# A folder's camera off instead takes the instances out of renders too.
+
+def _scene_colls(scene):
+    return {scene.collection.name: scene.collection, **{c.name: c for c in scene.collection.children_recursive}}
+
+
+def _layer_coll(view_layer, coll):
+    todo = [view_layer.layer_collection]
+    while todo:
+        lc = todo.pop()
+        if lc.collection is coll:
+            return lc
+        todo += list(lc.children)
+    return None
+
+
+def instance_only(context, instancers):
+    """Returns the names of the folders done."""
+    scene, vl = context.scene, context.view_layer
+    done = []
+    for inst in instancers:
+        coll = getattr(inst, 'instance_collection', None)
+        if inst.instance_type != 'COLLECTION' or coll is None or coll.name in done or coll.library is not None:
+            continue
+        if inst.name in coll.objects:
+            continue                                  # (an instance inside its own folder: left alone)
+        tree = _scene_colls(scene)
+        if coll.name not in tree or coll is scene.collection:
+            scene.collection.children.link(coll)
+            tree = _scene_colls(scene)
+        inside = set(_deep(coll))
+        for o in inside:
+            for u in list(o.users_collection):
+                if u is coll or u.name not in tree or u in _with_children(coll):
+                    continue
+                if o is inst:
+                    continue
+                u.objects.unlink(o)               # (only in its folder now: the folder's checkbox shows / hides it)
+        coll.hide_render = False                  # (the folder's camera off would take the instances out too)
+        for o in inside:
+            if o.get(MARK):
+                o.hide_render = False
+                del o[MARK]
+        lc = _layer_coll(vl, coll)
+        if lc is not None:
+            lc.exclude = True
+        done.append(coll.name)
+    return done
+
+
+def _with_children(coll):
+    out, todo = [], [coll]
+    while todo:
+        c = todo.pop()
+        out.append(c)
+        todo += list(c.children)
+    return out
+
+
+class MCH_OT_instance_only(bpy.types.Operator):
+    """The originals of the selected collection instances out of the view and renders, the instances kept: their
+    folder is excluded from the view layer (tick its checkbox in the Outliner to edit the originals again).  Nothing
+    selected: every collection instance in the scene"""
+    bl_idname = 'mch.instance_only'
+    bl_label = 'Instances Only'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        sel = [o for o in getattr(context, 'selected_objects', ()) if o.instance_type == 'COLLECTION']
+        insts = sel or [o for o in context.scene.objects if o.instance_type == 'COLLECTION']
+        done = instance_only(context, insts)
+        if not done:
+            self.report({'WARNING'}, 'No collection instance (select one)')
+            return {'CANCELLED'}
+        self.report({'INFO'}, f'Originals out, instances kept: {", ".join(done)} (Outliner checkbox: edit them again)')
+        return {'FINISHED'}
+
+
+CLASSES = (MCH_OT_instance_only, MCH_OT_hidden_auto, MCH_OT_hidden_no_render, MCH_OT_render_again, MCH_OT_render_selected,
            MCH_OT_render_check, MCH_OT_render_check_show, MCH_OT_render_check_fix)
 
 

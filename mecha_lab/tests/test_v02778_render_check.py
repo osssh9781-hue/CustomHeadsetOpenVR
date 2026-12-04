@@ -74,4 +74,29 @@ qr.prepare(C, st)
 n = qr._missing(C)
 qr.restore()
 check(f'Quick Render: {n} shown part left out counted (the folder one), not its own Hidden Stay Hidden one', n == 1)
+# 0.24.386 (user: "컬렉션 원본이 렌더 오브젝트 앞에 있어서 계속 보여서 끈 거야") Instances Only: the originals out of the
+# view and renders, the instances kept - their folder (outside the scene, the originals also in the scene) excluded
+kit = bpy.data.collections.new('Kit')
+p1 = cube('KitPart', kit, (0, 0, 0))
+S.collection.objects.link(p1)                      # (shown in the scene too, like the user's file)
+ki = bpy.data.objects.new('KitInst', None)
+ki.instance_type, ki.instance_collection = 'COLLECTION', kit
+ki.location = (8, 0, 0)
+S.collection.objects.link(ki)
+kit.hide_render = True
+rows = {o.name: [k for k, _d in w] for o, w, _ok in rh.render_check(C)}
+check(f'the Render Check names the instance case: {rows.get("KitPart")}', rows.get('KitPart') == ['inst_src'])
+for o in list(C.selected_objects):
+    o.select_set(False)
+ki.select_set(True)
+r = bpy.ops.mch.instance_only()
+lc = [x for x in C.view_layer.layer_collection.children if x.collection is kit]
+C.view_layer.update()
+dg = C.evaluated_depsgraph_get()
+drawn = [i.object.original.name for i in dg.object_instances if i.is_instance and i.parent and i.parent.original is ki]
+check(f'Instances Only ({r}): the original hidden ({not p1.visible_get()}), the folder excluded, its camera on, '
+      f'the instance still shows it ({drawn})', r == {'FINISHED'} and not p1.visible_get() and lc and lc[0].exclude
+      and not kit.hide_render and drawn == ['KitPart'] and list(p1.users_collection) == [kit])
+lc[0].exclude = False
+check('the folder\'s checkbox on again: the original back to edit', p1.visible_get())
 summary()
