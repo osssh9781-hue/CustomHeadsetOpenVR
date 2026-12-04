@@ -447,9 +447,11 @@ class MCH_GGT_tool_active(bpy.types.GizmoGroup):
 TIDY = (('RESET_AXIS', 'ORIENTATION_GLOBAL', 'Reset Axis',
          'Local axes back to the world axes, the shape stays where it is (applies the rotation)'),
         ('ORIGIN_GEOMETRY', 'PIVOT_MEDIAN', 'Origin to Geometry',
-         'Origin to the middle of the mesh (a group handle: to the middle of all its parts)'),
+         'Origin to the middle of the mesh (a group handle: to the middle of all its parts; a collection instance: '
+         'the collection\'s origin to the middle of what it shows, every instance of it staying in place)'),
         ('ORIGIN_CURSOR', 'PIVOT_CURSOR', 'Origin to 3D Cursor',
-         'Origin to the 3D cursor (a group handle: moves there, its parts stay)'),
+         'Origin to the 3D cursor (a group handle: moves there, its parts stay; a collection instance: the '
+         'collection\'s origin there, every instance of it staying in place)'),
         ('SYMMETRY', 'ARROW_LEFTRIGHT', 'Symmetry',
          'Make the mesh symmetric: lean the mouse toward the side to copy to, Enter applies'),
         ('MIRROR', 'MOD_MIRROR', 'Mirror',
@@ -507,6 +509,64 @@ def tidy_groups(context, action, report):
     return {'FINISHED'}, hs
 
 
+def is_instance(ob):
+    """0.24.392 a collection instance (an Empty showing a collection)."""
+    return ob is not None and ob.type == 'EMPTY' and getattr(ob, 'instance_type', '') == 'COLLECTION' \
+        and ob.instance_collection is not None
+
+
+def collection_centre(context, coll):
+    """The middle of the box round everything a collection shows (its own space), or None."""
+    from mathutils import Vector
+    dg = context.evaluated_depsgraph_get()
+    lo, hi = [None] * 3, [None] * 3
+    for o in coll.all_objects:
+        if o.type not in {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'CURVES', 'POINTCLOUD', 'VOLUME'}:
+            continue
+        oe = o.evaluated_get(dg)
+        for c in oe.bound_box:
+            w = oe.matrix_world @ Vector(c)
+            for i in range(3):
+                lo[i] = w[i] if lo[i] is None else min(lo[i], w[i])
+                hi[i] = w[i] if hi[i] is None else max(hi[i], w[i])
+    if lo[0] is None:
+        return None
+    return Vector(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2))
+
+
+def instance_origin(context, inst, to_cursor=False):
+    """0.24.392 (user: "왜 콜렉션에는 오리진 투 지오메트리랑 오리진 투 커서가 안 먹혀?") a collection instance's origin:
+    Blender's Set Origin does nothing on an Empty.  Its origin is the collection's Instance Offset - moved to the middle
+    of what it shows (or to the 3D cursor) and every instance of that collection moved by as much, so nothing moves on
+    screen; only the handles go there.  Returns '' or why not."""
+    from mathutils import Vector
+    coll = inst.instance_collection
+    if coll.library is not None or getattr(coll, 'override_library', None) is not None:
+        return f'{coll.name}: linked from another file (its origin is set there)'
+    old = Vector(coll.instance_offset)
+    if to_cursor:
+        new = old + inst.matrix_world.inverted() @ Vector(context.scene.cursor.location)
+    else:
+        new = collection_centre(context, coll)
+        if new is None:
+            return f'{coll.name}: nothing in it to measure'
+    delta = new - old
+    if delta.length < 1e-9:
+        return ''
+    users = [o for o in bpy.data.objects if is_instance(o) and o.instance_collection == coll]
+    for o in users:
+        kids = [(k, k.matrix_world.copy()) for k in o.children]
+        mw = o.matrix_world.copy()
+        mw.translation = mw.translation + mw.to_3x3() @ delta
+        o.matrix_world = mw
+        context.view_layer.update()
+        for k, m in kids:
+            k.matrix_world = m
+    coll.instance_offset = new
+    context.view_layer.update()
+    return ''
+
+
 class MCH_OT_object_tidy(bpy.types.Operator):
     """Reset Axis / Origin to Geometry / Origin to 3D Cursor for the selected objects"""
     bl_idname = 'mch.object_tidy'
@@ -532,7 +592,24 @@ class MCH_OT_object_tidy(bpy.types.Operator):
             from . import mirror_tools
             return mirror_tools.start_mirror(context, self.action == 'MIRROR', self.report)
         obs = [o for o in context.selected_editable_objects if o.type in {'MESH', 'CURVE'}]
+        insts = [o for o in context.selected_editable_objects if is_instance(o) and o not in handles] \
+            if self.action in {'ORIGIN_GEOMETRY', 'ORIGIN_CURSOR'} else []
+        inst_note = ''
+        if insts:                       # 0.24.392 collection instances: the collection's origin (Instance Offset)
+            done_c, why = [], []
+            for o in insts:
+                if o.instance_collection.name in done_c:
+                    continue            # (one origin per collection - its other instances already went along)
+                r = instance_origin(context, o, self.action == 'ORIGIN_CURSOR')
+                (why if r else done_c).append(r or o.instance_collection.name)
+            inst_note = (f'collection(s) {", ".join(done_c)} - every instance of it keeps its place'
+                         if done_c else '') + (f' | not done: {"; ".join(why)}' if why else '')
         if not obs:
+            if insts:
+                label = next(l for a, _i, l, _d in TIDY if a == self.action)
+                self.report({'INFO'} if not inst_note.startswith(' |') else {'WARNING'}, f'{label}: {inst_note}')
+                return {'FINISHED'}
+            self.report({'WARNING'}, 'Select a mesh, a group or a collection instance')
             return {'CANCELLED'}
         frozen = [o.name for o in obs if _unlive(o)]
         with context.temp_override(selected_editable_objects=obs, selected_objects=obs,
@@ -547,6 +624,8 @@ class MCH_OT_object_tidy(bpy.types.Operator):
         extra = f' (live shape frozen: {", ".join(frozen)})' if frozen else ''
         if handles:
             extra += f'; {len(handles)} group(s) as one piece'
+        if inst_note:
+            extra += f'; {inst_note}'
         self.report({'INFO'}, f'{label}: {len(obs)} object(s){extra}')
         return {'FINISHED'}
 

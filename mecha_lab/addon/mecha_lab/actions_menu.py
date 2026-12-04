@@ -91,7 +91,9 @@ def draw_actions(layout, context):
     _btn(g, 'mch.duplicate', 'DUPLICATE', sel)
     _btn(g, 'object.join', 'AUTOMERGE_ON', len(meshes) > 1)
     _btn(g, 'object.delete', 'TRASH', sel, use_global=False)
-    _btn(g, 'mch.object_tidy', 'PIVOT_MEDIAN', bool(meshes), action='ORIGIN_GEOMETRY')
+    from .bottom_bar import is_instance                 # 0.24.392 collection instances too
+    _btn(g, 'mch.object_tidy', 'PIVOT_MEDIAN', bool(meshes) or any(is_instance(o) for o in context.selected_objects),
+         action='ORIGIN_GEOMETRY')
     _btn(g, 'mch.object_tidy', 'ORIENTATION_GLOBAL', bool(meshes), action='RESET_AXIS')
     _btn(g, 'object.shade_auto_smooth', 'MOD_SMOOTH', bool(meshes))
     _btn(g, 'mch.clean_materials', 'MATERIAL', bool(meshes))      # 0.24.95 the leftover material slots

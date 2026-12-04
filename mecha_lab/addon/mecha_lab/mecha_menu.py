@@ -35,7 +35,7 @@ ACTIONS = (            # (section, [(label, glyph or png stem, operator, props, 
                  ('Duplicate', 'duplicate', 'mch.duplicate', {}, 'sel', True),
                  ('Join', 'join', 'object.join', {}, 'multi', False),
                  ('Delete', 'delete', 'object.delete', {'use_global': False}, 'sel', False),
-                 ('Origin', 'origin', 'mch.object_tidy', {'action': 'ORIGIN_GEOMETRY'}, 'mesh', False),
+                 ('Origin', 'origin', 'mch.object_tidy', {'action': 'ORIGIN_GEOMETRY'}, 'origin', False),
                  ('Reset Axis', 'axes', 'mch.object_tidy', {'action': 'RESET_AXIS'}, 'mesh', False),
                  ('Flip', 'flip', 'mch.flip_object', {'axis': 'X'}, 'mesh', False),     # 0.24.95 left / right
                  ('Fix Holes', 'fixholes', 'mch.fix_mesh', {}, 'mesh', False),    # 0.24.95 Fix Mesh, mirror holes too
@@ -130,6 +130,9 @@ def _needs_ok(context, needs):
         return sum(1 for o in sel if o.type == 'MESH') > 1
     if needs == 'mesh':
         return any(o.type == 'MESH' for o in sel)
+    if needs == 'origin':                               # 0.24.392 collection instances too
+        from .bottom_bar import is_instance
+        return any(o.type == 'MESH' or is_instance(o) for o in sel)
     if needs == 'active':
         return ob is not None and ob.type == 'MESH'
     if needs in {'work', 'sel_or_work'}:                # 0.24.95 Work Scene
