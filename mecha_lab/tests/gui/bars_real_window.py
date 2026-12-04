@@ -252,6 +252,19 @@ def flow():
         rv.view_distance = 7.5
     yield from wait_draws(3)
     shot('bars.png')
+    # 0.24.394 (user: "십자 창살도") the rectangle's bars as a Cross Grid, the round one as Diamond (live)
+    if len(new1) == 1 and len(new2) == 1:
+        n_before = islands(new1[0])
+        new1[0].mch_base.bars_style = 'CROSS'
+        new2[0].mch_base.bars_style = 'DIAMOND'
+        yield from wait_draws(4)                    # (in the window the live rebuild runs on the next update)
+        yield 1.0
+        n_cross = islands(new1[0])
+        log('Cross Grid: pieces %d -> %d, err %r; Diamond err %r' % (n_before, n_cross, new1[0].mch_base.last_error,
+                                                                     new2[0].mch_base.last_error))
+        ok = ok and n_cross > n_before + 5 and new1[0].mch_base.last_error == '' and new2[0].mch_base.last_error == ''
+        yield from wait_draws(3)
+        shot('bars_cross.png')
     ui_bars.UI_OFF[0] = False
     log('RESULT', 'OK' if ok else 'FAIL')
     bpy.ops.wm.quit_blender()

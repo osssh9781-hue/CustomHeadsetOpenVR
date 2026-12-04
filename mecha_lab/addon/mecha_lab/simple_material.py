@@ -333,6 +333,58 @@ class MCH_OT_simple_new(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def scene_materials():
+    """0.24.394 the file's materials a user would pick: not Grease Pencil ones, not hidden ('.' names), in use or
+    kept (fake user); by name."""
+    out = []
+    for m in bpy.data.materials:
+        if getattr(m, 'is_grease_pencil', False) or m.name.startswith('.'):
+            continue
+        if m.users == 0 and not m.use_fake_user:
+            continue
+        out.append(m)
+    return sorted(out, key=lambda m: m.name.lower())
+
+
+def _targets(context):
+    obs = [o for o in context.selected_objects if o.type in {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT'}]
+    act = context.active_object
+    if act is not None and act.type in {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT'} and act.select_get() \
+            and act not in obs:
+        obs.append(act)
+    return obs
+
+
+class MCH_OT_simple_assign(bpy.types.Operator):
+    """Put this material on the selected objects (their active slot; an object with no material gets one)"""
+    bl_idname = 'mch.simple_material_assign'
+    bl_label = 'Apply Material'
+    bl_options = {'REGISTER', 'UNDO'}
+    name: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.name)
+        if mat is None:
+            self.report({'WARNING'}, f'No material "{self.name}"')
+            return {'CANCELLED'}
+        obs = _targets(context)
+        if not obs:
+            self.report({'WARNING'}, 'Select the objects first, then click a material')
+            return {'CANCELLED'}
+        for o in obs:
+            if not o.material_slots:
+                o.data.materials.append(mat)
+            else:
+                o.active_material = mat
+        try:
+            from . import side_panel as sp
+            sp.dirty()
+        except (ImportError, AttributeError):
+            pass
+        self.report({'INFO'}, f'{mat.name} on {len(obs)} object(s)')
+        return {'FINISHED'}
+
+
 class MCH_OT_simple_adopt(bpy.types.Operator):
     """Use the active material here: its Principled node's values read into the Simple settings"""
     bl_idname = 'mch.simple_material_adopt'
@@ -450,6 +502,7 @@ def page(context, x, width, k):
     b = sp.Builder(PAGE, x, width, k)
     mat = active_material(context)
     mu.row(b, x, width, [mu.button('New Simple Material', 'mch.simple_material_new')])
+    scene_list(b, x, width, context, mat)
     users = shared_count(mat)
     if users > 1:                                    # 0.24.264 (user: "메테리얼 링크 끊는 것도")
         from . import i18n
@@ -486,6 +539,31 @@ def page(context, x, width, k):
     return b.out, -b.y
 
 
+def scene_list(b, x, width, context, mat):
+    """0.24.394 (user: "심플 메테리얼 탭에 씬에 만들어 놓은 메테리얼 목록 띄워 주고, 오브젝트들 선택한 다음 그 메테리얼 누르면
+    적용") every material of the file as a button: a click puts it on the selected objects.  The active object's own
+    is shown pressed."""
+    from . import mech_shader_ui as mu
+    mats = scene_materials()
+
+    def fill(sx, sw):
+        if not mats:
+            b.note(('note', 'No materials in this file yet', False, None, None, None, True), sx, sw)
+            return
+        b.note(('note', 'Select objects, then click a material to put it on them', False, None, None, None, True),
+               sx, sw)
+        from . import i18n
+        cells = []
+        for m in mats:
+            c = list(mu.button(i18n.raw(m.name), 'mch.simple_material_assign', name=m.name))   # (names untranslated)
+            c[2] = m is mat                                # (the active object's material: pressed)
+            cells.append(tuple(c))
+        for i in range(0, len(cells), 2):
+            mu.row(b, sx, sw, cells[i:i + 2])
+    mu.section(b, 'simple_scene_mats', 'Scene Materials', x, width, fill, start_folded=False,
+               summary=str(len(mats)))
+
+
 def texture_section(b, x, width, mat):
     """0.24.345 the Base Color picture and what it drives (Roughness, Bump)."""
     from . import mech_shader_ui as mu
@@ -518,7 +596,7 @@ def texture_section(b, x, width, mat):
     mu.section(b, 'simple_texture', 'Texture', x, width, fill, start_folded=False)
 
 
-CLASSES = (MCH_PG_Simple, MCH_OT_simple_new, MCH_OT_simple_adopt, MCH_OT_simple_single, MCH_OT_simple_tex_load,
+CLASSES = (MCH_PG_Simple, MCH_OT_simple_new, MCH_OT_simple_assign, MCH_OT_simple_adopt, MCH_OT_simple_single, MCH_OT_simple_tex_load,
            MCH_OT_simple_tex_remove)
 
 

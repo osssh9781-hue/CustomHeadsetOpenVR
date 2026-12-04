@@ -779,6 +779,7 @@ def draw_base(layout, context):
     elif p.profile == 'CYLINDER':           # 0.24.389
         target.label(text='Side Cylinder: box long side = length, short side = diameter', icon='INFO')
     elif p.profile == 'BARS':               # 0.24.393 Bars (철창)
+        target.row(align=True).prop(p, 'bars_style', expand=True)     # 0.24.394 Straight / Cross / Diamond
         bc = target.column(align=True)
         bc.prop(p, 'bars_spacing')
         bc.prop(p, 'bars_thick')

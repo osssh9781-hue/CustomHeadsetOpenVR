@@ -76,7 +76,7 @@ SETTING_KEYS = ('height', 'wall', 'bevel_width', 'bevel_segments', 'roundness', 
                 'section_rotation', 'section_twist', 'section_taper', 'line_corner', 'corner_radius', 'line_up',
                 'line_detail', 'line_end', 'mold_count', 'mold_thick', 'mold_width', 'mold_shape',
                 'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome',
-                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round')
+                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round', 'bars_style')
 SWEEP_KEY = 'mch_base_line_sweep'  # 0.24.103 serialized path + alpha loops for live rebuild
 DEPTH_KEY = 'mch_base_depth_guide'   # side-view polyline reshapes the base depth, kept live
 ATTACH_KEY = 'mch_base_attach'          # 0.24.57 Line: the ends stuck to the meshes where the line began / ended
@@ -90,7 +90,7 @@ CARRY_KEYS = ('profile', 'height', 'wall', 'bevel_width', 'bevel_segments', 'rou
               'edge_round', 'section_rotation', 'section_twist', 'section_taper', 'line_corner', 'corner_radius', 'line_up',
               'line_detail', 'line_end', 'mold_count', 'mold_thick', 'mold_width', 'mold_shape',
                 'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome',
-                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round')
+                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round', 'bars_style')
 # 0.24.107 'profile_sweep' / 'section_width' are not carried: a Press Cut Alt+draw part (always a shape sweep) had
 # every later plain Base Mesh line turned into a shape sweep once one of its sliders was touched.
 
@@ -157,6 +157,11 @@ class MCH_PG_BaseMesh(bpy.types.PropertyGroup):
                               description='Bars: cross bars across the bars, this far apart (0 = none)')
     bars_round: BoolProperty(name='Round Bars', default=True, update=_rebuild_update,
                              description='Bars: round bars (off = square)')
+    bars_style: EnumProperty(name='Bar Pattern', default='STRAIGHT', update=_rebuild_update, items=(
+        ('STRAIGHT', 'Straight', 'Bars one way (Cross Bar Spacing above 0 adds cross bars)'),
+        ('CROSS', 'Cross Grid', 'A + grid: bars both ways (Cross Bar Spacing, or the Bar Spacing when it is 0)'),
+        ('DIAMOND', 'Diamond', 'An X grid: bars both ways at 45 degrees to the Bar Angle')),
+        description='Bars: one way, a + grid or an X grid')
     height: FloatProperty(name='Height', default=0.2, min=0.0001, soft_max=10.0, precision=4,
                           unit='LENGTH', update=_rebuild_update,
                           description='Flat/Chamfer/Bevel: total thickness. Dome: bulge above the edge height')
@@ -1384,9 +1389,17 @@ def _add_bars(bm, outer, holes, p):
     reach = fw * 0.5                                    # (each end into the frame: they hold together)
     z = h / 2.0
     ang = float(p.bars_angle)
+    style = getattr(p, 'bars_style', 'STRAIGHT')
+    if style == 'DIAMOND':                              # 0.24.394 an X grid
+        ang += math.pi / 4.0
     dirs = [((-math.sin(ang), math.cos(ang)), sp)]      # (0: along local Y - up the screen)
-    if float(p.bars_cross) > 1e-6:
-        dirs.append(((math.cos(ang), math.sin(ang)), float(p.bars_cross)))
+    cross = float(p.bars_cross)
+    if style == 'DIAMOND':
+        dirs.append(((math.cos(ang), math.sin(ang)), sp))
+    elif style == 'CROSS':                              # 0.24.394 a + grid (user: "십자 창살")
+        dirs.append(((math.cos(ang), math.sin(ang)), cross if cross > 1e-6 else sp))
+    elif cross > 1e-6:
+        dirs.append(((math.cos(ang), math.sin(ang)), cross))
     n_bars = 0
     for d, step in dirs:
         nx, ny = -d[1], d[0]

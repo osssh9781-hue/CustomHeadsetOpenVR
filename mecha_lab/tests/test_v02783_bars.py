@@ -86,6 +86,20 @@ s.bars_cross = s.bars_spacing
 n2 = islands(ob)
 check(f'Cross Bar Spacing adds bars the other way ({n0} -> {n2})', n2 > n0 + 2 and s.last_error == '', (n2, s.last_error))
 s.bars_cross = 0.0
+# 0.24.394 (user: "십자 창살도") Cross Grid: bars both ways at the Bar Spacing - about twice the pieces
+s.bars_style = 'CROSS'
+n5 = islands(ob)
+check(f'Cross Grid (십자): bars both ways ({n0} -> {n5}), still closed shells, no error',
+      n5 >= 2 * n0 - 3 and non_manifold(ob) == 0 and s.last_error == '', (n5, s.last_error))
+p5 = world(ob)
+check('Cross Grid stays inside the drawn box', max(q.x for q in p5) - min(q.x for q in p5) < W * 1.001 + 1e-5)
+s.bars_style = 'DIAMOND'
+n6 = islands(ob)
+p6 = world(ob)
+check(f'Diamond: an X grid ({n6} pieces), inside the box', n6 > n0 + 10 and s.last_error == ''
+      and max(q.x for q in p6) - min(q.x for q in p6) < W * 1.001 + 1e-5, (n6, s.last_error))
+s.bars_style = 'STRAIGHT'
+check('back to Straight: the same bars as before', islands(ob) == n0, islands(ob))
 # angle 90: still the same count on a square (bars turn)
 s.bars_angle = math.radians(90)
 n3 = islands(ob)
@@ -145,5 +159,5 @@ fl = [o for o in bpy.data.objects if o not in before]
 check('Flat still makes a flat block', len(fl) == 1 and len(fl[0].data.vertices) == 8, len(fl[0].data.vertices) if fl else 0)
 check('the Bars settings are carried and saved with the others',
       all(k in bm_mod.SETTING_KEYS and k in bm_mod.CARRY_KEYS for k in
-          ('bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round')))
+          ('bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round', 'bars_style')))
 summary()
