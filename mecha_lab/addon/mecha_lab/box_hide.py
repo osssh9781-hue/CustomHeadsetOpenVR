@@ -436,8 +436,22 @@ def apply(context, ob):
     from . import edge_memory
 
     def _apply():
-        with context.temp_override(object=ob, active_object=ob, selected_objects=[ob], selected_editable_objects=[ob]):
-            bpy.ops.object.modifier_apply(modifier=mod.name)
+        # 0.24.397 Blender applies a modifier that is not first to the BASE mesh alone.  Behind a live Mirror the
+        # Manifold flag was read off the mirrored (closed) mesh, but the base half is open at the seam: the
+        # Manifold solver gave nothing back ("does not contain a mesh") - Apply and Split Off failed.  For the
+        # apply the flag follows the base mesh.
+        key = _ident(mod.node_group, 'Manifold')
+        live = cg.gn_get(mod, key)
+        if ob.modifiers.find(mod.name) > 0:
+            cg.gn_set(mod, key, cg.non_manifold_edge_count(ob.data) == 0)
+        try:
+            with context.temp_override(object=ob, active_object=ob, selected_objects=[ob],
+                                       selected_editable_objects=[ob]):
+                bpy.ops.object.modifier_apply(modifier=mod.name)
+        except RuntimeError:
+            if ob.modifiers.get(mod.name) is not None:
+                cg.gn_set(mod, key, live)
+            raise
     from . import mesh_io
     old_co = mesh_io.read_co(ob.data) if len(ob.data.vertices) else None   # (the part's points before: the hole's
     old_ev = mesh_io.read_edge_verts(ob.data) if len(ob.data.edges) else None
@@ -490,7 +504,11 @@ def split_off(context, ob):
     if old.users == 0:
         bpy.data.meshes.remove(old)
     set_cap(ob, True)                     # the rest is closed too, like Split
-    apply(context, ob)
+    try:
+        apply(context, ob)
+    except (RuntimeError, cg.CutError):   # 0.24.397 no half-done split left behind
+        cg.remove_object_and_mesh(piece)
+        raise
     return piece
 
 
@@ -684,6 +702,9 @@ def draw(layout, context):
     row.operator('mch.box_hide_cap', text='Cap', depress=st.cap).value = True
     row.operator('mch.box_hide_cap', text='Open', depress=not st.cap).value = False
     box.prop(st, 'base_profile')                    # 0.24.396 Alt on empty space: this Base Mesh profile
+    bp = getattr(context.scene, 'mch_base', None)
+    if bp is not None and hasattr(bp, 'axis_plane'):
+        box.prop(bp, 'axis_plane', icon='ORIENTATION_GLOBAL', toggle=True)   # 0.24.397 (the Base Mesh setting)
     row = box.row(align=True)
     row.prop(st, 'follow_symmetry', icon='MOD_MIRROR', toggle=True)
     row.prop(st, 'mirror', toggle=True)

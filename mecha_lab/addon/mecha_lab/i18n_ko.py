@@ -8371,6 +8371,8 @@ KO = {
     'Stick the preset detail to the surface under the mouse; click places it (keeps going)': '프리셋 디테일을 마우스 아래 표면에 붙입니다. 클릭하면 배치됩니다 (계속 이어짐)',
     'Stick to Mesh': '메쉬에 붙이기',
     'Stick to Surface': '표면에 붙이기',
+    'World Axis Plane': '월드 축 평면에',
+    'Drawn on empty space in a straight Front / Side / Top view (Alt + middle mouse snaps it): the new solid sits on the world plane through the origin (Side: X = 0, Front: Y = 0, Top: Z = 0). Off: at the 3D cursor\'s depth': '빈 곳에 정면 / 옆면 / 윗면 뷰 (알트 + 가운데 버튼으로 맞춘 뷰) 로 그리면 원점을 지나는 월드 평면 (옆면: X = 0, 정면: Y = 0, 윗면: Z = 0) 에 붙어서 만들어짐. 끄면 3D 커서 깊이 (예전처럼)',
     'Stickiness': '마찰',
     'Stiff spikes standing out': '뻣뻣하게 솟은 가시',
     'Stiff, few big folds': '뻣뻣함, 큰 주름 몇 개',

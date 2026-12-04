@@ -262,6 +262,10 @@ class MCH_PG_BaseMesh(bpy.types.PropertyGroup):
                                 description='Drawn over a mesh: the new solid sits ON that surface (turned to the '
                                             'surface normal, its bottom sunk just enough to leave no gap). '
                                             'Off: the solid faces the view (old behaviour)')
+    axis_plane: BoolProperty(name='World Axis Plane', default=True,
+                             description='Drawn on empty space in a straight Front / Side / Top view (Alt + middle '
+                                         'mouse snaps it): the new solid sits on the world plane through the origin '
+                                         '(Side: X = 0, Front: Y = 0, Top: Z = 0). Off: at the 3D cursor\'s depth')
     alt_mode: EnumProperty(name='Alt', default='HEIGHT', items=[
         ('HEIGHT', 'Alt: Carve Height', 'Alt + draw carves the drawn shape into the mesh, as deep as Height'),
         ('THROUGH', 'Alt: Through', 'Alt + draw cuts a window right through the part, following its surface (it '
@@ -3428,6 +3432,28 @@ def anchor_hit(context, projector, outer):
     return (best[1], best[2]) if best else (c, None)
 
 
+def axis_of_view(vd, tol=1e-3):
+    """0.24.397 The world axis (0 X, 1 Y, 2 Z) the view looks straight along (Front / Side / Top, e.g. after
+    Alt + middle-mouse drag snaps the view), or None."""
+    for i in range(3):
+        if abs(abs(vd[i]) - 1.0) < tol:
+            return i
+    return None
+
+
+def _empty_plane_point(context, vd):
+    """0.24.397 (user: "알트 눌러서 옆면 보고 그리는데 그 기준 월드 축 쪽에다가 붙게") A shape drawn on empty space
+    in a straight Front / Side / Top view sits on the world plane through the origin across that view (Side: X = 0,
+    Front: Y = 0, Top: Z = 0) - wherever the 3D cursor is.  Any other view (or the option off): the 3D cursor's
+    depth, as before."""
+    co = context.scene.cursor.location.copy()
+    p = scene_defaults(context)
+    ax = axis_of_view(vd) if getattr(p, 'axis_plane', False) else None
+    if ax is not None:
+        co[ax] = 0.0
+    return co
+
+
 def plane_frame(context, projector, groups):
     """(origin, X, Y, N) for the outline plane; N points toward the viewer."""
     vd = projector.view_dir
@@ -3441,7 +3467,7 @@ def plane_frame(context, projector, groups):
     except (AttributeError, RuntimeError, TypeError):
         origin = None
     if origin is None:
-        origin = _plane_point(projector, c, context.scene.cursor.location.copy(), vd)
+        origin = _plane_point(projector, c, _empty_plane_point(context, vd), vd)
     else:
         origin = _plane_point(projector, c, origin, vd)
     n = -vd

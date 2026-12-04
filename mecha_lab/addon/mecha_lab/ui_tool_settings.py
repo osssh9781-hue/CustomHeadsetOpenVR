@@ -675,6 +675,8 @@ def _draw_base_sketch(layout, context, base_mesh):
     row.prop(sp, 'sketch', icon='GREASEPENCIL', toggle=True)
     row.prop(sp, 'surface_align', icon='SNAP_FACE', toggle=True)
     row.prop(sp, 'invert_height', icon='ARROW_LEFTRIGHT', toggle=True)     # 0.24.37 height grows back
+    if hasattr(sp, 'axis_plane'):
+        box.prop(sp, 'axis_plane', icon='ORIENTATION_GLOBAL', toggle=True)    # 0.24.397 empty space, axis view
     if hasattr(sp, 'alt_mode'):
         box.column(align=True).prop(sp, 'alt_mode', expand=True)            # 0.24.37 Alt: Height / Through / like Cut
         if sp.alt_mode in {'HEIGHT', 'RAMP'}:
