@@ -76,7 +76,8 @@ SETTING_KEYS = ('height', 'wall', 'bevel_width', 'bevel_segments', 'roundness', 
                 'section_rotation', 'section_twist', 'section_taper', 'line_corner', 'corner_radius', 'line_up',
                 'line_detail', 'line_end', 'mold_count', 'mold_thick', 'mold_width', 'mold_shape',
                 'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome',
-                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round', 'bars_style')
+                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round', 'bars_style',
+                'bars_frame_style')
 SWEEP_KEY = 'mch_base_line_sweep'  # 0.24.103 serialized path + alpha loops for live rebuild
 DEPTH_KEY = 'mch_base_depth_guide'   # side-view polyline reshapes the base depth, kept live
 ATTACH_KEY = 'mch_base_attach'          # 0.24.57 Line: the ends stuck to the meshes where the line began / ended
@@ -90,7 +91,8 @@ CARRY_KEYS = ('profile', 'height', 'wall', 'bevel_width', 'bevel_segments', 'rou
               'edge_round', 'section_rotation', 'section_twist', 'section_taper', 'line_corner', 'corner_radius', 'line_up',
               'line_detail', 'line_end', 'mold_count', 'mold_thick', 'mold_width', 'mold_shape',
                 'emold_top', 'emold_bottom', 'emold_out', 'emold_band', 'emold_lip', 'emold_shape', 'emold_dome',
-                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round', 'bars_style')
+                'bars_spacing', 'bars_thick', 'bars_frame', 'bars_angle', 'bars_cross', 'bars_round', 'bars_style',
+                'bars_frame_style')
 # 0.24.107 'profile_sweep' / 'section_width' are not carried: a Press Cut Alt+draw part (always a shape sweep) had
 # every later plain Base Mesh line turned into a shape sweep once one of its sliders was touched.
 
@@ -157,6 +159,11 @@ class MCH_PG_BaseMesh(bpy.types.PropertyGroup):
                               description='Bars: cross bars across the bars, this far apart (0 = none)')
     bars_round: BoolProperty(name='Round Bars', default=True, update=_rebuild_update,
                              description='Bars: round bars (off = square)')
+    bars_frame_style: EnumProperty(name='Frame', default='BAR', update=_rebuild_update, items=(
+        ('BAR', 'Like the Bars', 'The frame is a bar too: as thick as the bars and the same shape (round / square)'),
+        ('BAND', 'Flat Band', 'The frame is a flat band, Frame Width wide and Height deep (0.24.393)'),
+        ('NONE', 'No Frame', 'Only the bars')),
+        description='Bars: the frame along the outline - like the bars, a flat band, or none')
     bars_style: EnumProperty(name='Bar Pattern', default='STRAIGHT', update=_rebuild_update, items=(
         ('STRAIGHT', 'Straight', 'Bars one way (Cross Bar Spacing above 0 adds cross bars)'),
         ('CROSS', 'Cross Grid', 'A + grid: bars both ways (Cross Bar Spacing, or the Bar Spacing when it is 0)'),
@@ -1362,6 +1369,66 @@ def _add_bar(bm, a, b, z, t, round_):
         bmesh.ops.create_cube(bm, size=1.0, matrix=mat @ Matrix.Diagonal((t, t, ln, 1.0)))
 
 
+def _inset_flipped(outer, inner):
+    """0.24.398 True when an inset outline went past the middle: its area turned, or one of its sides runs the
+    other way (a square inset past its middle comes back as a smaller square turned round - the area alone missed
+    it)."""
+    ai = _signed_area(inner)
+    if ai <= 1e-12 or ai >= _signed_area(outer) or len(inner) != len(outer):
+        return True
+    n = len(outer)
+    for i in range(n):
+        ox, oy = outer[(i + 1) % n][0] - outer[i][0], outer[(i + 1) % n][1] - outer[i][1]
+        ix, iy = inner[(i + 1) % n][0] - inner[i][0], inner[(i + 1) % n][1] - inner[i][1]
+        if ox * ix + oy * iy < 0.0:
+            return True
+    return False
+
+
+def _add_ring_bar(bm, loop, z, t, round_):
+    """0.24.398 A closed bar along ``loop`` (2D, its centre line) at height ``z``, ``t`` thick: a round or square
+    tube with mitred corners (at most 3 x at a sharp one) - the frame shaped like the bars."""
+    pts = []
+    for q in loop:
+        if not pts or math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) > 1e-7:
+            pts.append((float(q[0]), float(q[1])))
+    if len(pts) > 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-7:
+        pts.pop()
+    n = len(pts)
+    if n < 3:
+        return
+    r = t / 2.0
+    if round_:
+        prof = [(r * math.cos(k * math.tau / 10), r * math.sin(k * math.tau / 10)) for k in range(10)]
+    else:
+        prof = [(r, -r), (r, r), (-r, r), (-r, -r)]
+    rings = []
+    for i in range(n):
+        p0, p1, p2 = pts[i - 1], pts[i], pts[(i + 1) % n]
+        e0 = (p1[0] - p0[0], p1[1] - p0[1])
+        e1 = (p2[0] - p1[0], p2[1] - p1[1])
+        l0, l1 = math.hypot(*e0), math.hypot(*e1)
+        n0 = (e0[1] / l0, -e0[0] / l0)
+        n1 = (e1[1] / l1, -e1[0] / l1)
+        bx, by = n0[0] + n1[0], n0[1] + n1[1]
+        bl = math.hypot(bx, by)
+        if bl < 1e-9:
+            bx, by, bl = n1[0], n1[1], 1.0
+        bx, by = bx / bl, by / bl
+        sc = 1.0 / max(bx * n1[0] + by * n1[1], 1.0 / 3.0)
+        rings.append([bm.verts.new((p1[0] + bx * a * sc, p1[1] + by * a * sc, z + c)) for a, c in prof])
+    m = len(prof)
+    faces = []
+    for i in range(n):
+        ra, rb = rings[i], rings[(i + 1) % n]
+        for k in range(m):
+            try:
+                faces.append(bm.faces.new((ra[k], ra[(k + 1) % m], rb[(k + 1) % m], rb[k])))
+            except ValueError:
+                pass
+    bmesh.ops.recalc_face_normals(bm, faces=faces)
+
+
 def _add_bars(bm, outer, holes, p):
     """0.24.393 Bars (철창): a frame ``Frame Width`` wide along the outline (and round each hole), ``Height`` deep;
     bars ``Bar Spacing`` apart at ``Bar Angle`` (0 = up the screen) across the inside, their ends in the frame;
@@ -1372,6 +1439,29 @@ def _add_bars(bm, outer, holes, p):
     if _signed_area(outer) < 0:
         outer.reverse()
     inside = [outer]
+    fstyle = getattr(p, 'bars_frame_style', 'BAND')
+    if fstyle == 'NONE':
+        fw = 0.0
+    z = h / 2.0
+    if fstyle == 'BAR':
+        # (all bars, the frame too, lie ON the drawn plane - a hair sunk in on a mesh, so they touch it - not
+        # floating at half the Height)
+        z = t / 2.0 - min(t * 0.25, max(0.0, float(getattr(p, 'embed', 0.0))))
+        # 0.24.398 (user: "창살이랑 프레임이랑 똑같은 두께 똑같은 모양으로") the frame is a bar along the outline:
+        # as thick as the bars, round / square like them, its outer side on the drawn outline; the bars end at
+        # its middle line (they join it)
+        mid = offset_outline(outer, -t / 2.0)
+        if _inset_flipped(outer, mid):
+            raise cg.CutError('Bars: the shape is thinner than a bar - make Bar Thickness smaller.')
+        _add_ring_bar(bm, mid, z, t, bool(p.bars_round))
+        inside = [mid]
+        for hole in holes:
+            ccw = list(reversed(hole)) if _signed_area(hole) < 0 else list(hole)
+            ring = offset_outline(ccw, t / 2.0)
+            _add_ring_bar(bm, ring, z, t, bool(p.bars_round))
+            inside.append(ring)
+        holes = []
+        fw = 0.0
     if fw > 1e-9:
         inner = offset_outline(outer, -fw)
         ai = _signed_area(inner)
@@ -1391,7 +1481,6 @@ def _add_bars(bm, outer, holes, p):
     cx = sum(q[0] for q in pts) / len(pts)
     cy = sum(q[1] for q in pts) / len(pts)
     reach = fw * 0.5                                    # (each end into the frame: they hold together)
-    z = h / 2.0
     ang = float(p.bars_angle)
     style = getattr(p, 'bars_style', 'STRAIGHT')
     if style == 'DIAMOND':                              # 0.24.394 an X grid
@@ -1420,7 +1509,7 @@ def _add_bars(bm, outer, holes, p):
                 b = (cx + d[0] * u1 + nx * c, cy + d[1] * u1 + ny * c)
                 _add_bar(bm, a, b, z, t, bool(p.bars_round))
                 n_bars += 1
-    if n_bars == 0 and fw <= 1e-9:
+    if n_bars == 0 and fw <= 1e-9 and fstyle != 'BAR':
         raise cg.CutError('Bars: no bar fits - make the spacing smaller or the shape bigger.')
 
 

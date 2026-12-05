@@ -21,6 +21,7 @@ def make(loops, **kw):
     C.scene.mch_settings.mch_active_tool = 'BASE'
     s = C.scene.mch_base
     s.profile, s.sketch = 'BARS', False
+    s.bars_frame_style = 'BAND'      # 0.24.398 (this file: the 0.24.393 flat-band frame; the bar-like frame: v02788)
     for k, v in kw.items():
         setattr(s, k, v)
     before = set(bpy.data.objects)
