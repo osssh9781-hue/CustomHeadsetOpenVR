@@ -8,7 +8,7 @@ from _harness import bpy, check, fresh, summary
 from mathutils import Vector
 
 import mecha_lab
-from mecha_lab import groups, layers_panel as lp  # noqa: E402
+from mecha_lab import groups, layers_panel as lp, side_panel  # noqa: E402
 
 fresh()
 mecha_lab.register()
@@ -42,6 +42,7 @@ for i in range(3):
     col.objects.link(o)
     balls.append(o)
 unselect()
+side_panel.toggle_fold('LAYERS:coll:Parts', True)   # (0.24.402: folders start folded; opened here)
 rows = lp.tree(C, lp.scan(C))
 names = [(r[0].name, r[4]) for r in rows]
 # a folder's eye

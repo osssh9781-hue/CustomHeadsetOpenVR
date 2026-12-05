@@ -133,7 +133,8 @@ def tree(context, sc=None):
         for ch in sorted(c.children, key=lambda x: x.name.lower()):
             if not _user_coll(ch):
                 continue
-            fold = side_panel.folded(TOOL, 'coll:' + ch.name)
+            # 0.24.402 (user: "왜 레이어 이거 계속 그룹 편 채로 나와?") collections (folders) start folded too, as groups
+            fold = side_panel.folded(TOOL, 'coll:' + ch.name, True)
             out.append((ch, depth, False, fold, 'COLL'))
             if not fold:
                 add_coll(ch, depth + 1)
@@ -391,7 +392,7 @@ def content(context, x, width, k):
         is_c = kind == 'COLL'
         if is_g or is_c:
             out.append(Item('lfold', ix, y, 16 * k, rh, '', '', not fold, True,
-                            ('fold', f'{TOOL}:{"coll" if is_c else "grp"}:{ob.name}', not is_c)))
+                            ('fold', f'{TOOL}:{"coll" if is_c else "grp"}:{ob.name}', True)))
         right = x + width
         right = small(right, 'Hide' if not hidden else 'Show', 'eye_off' if hidden else 'eye', False,
                       ('op', 'mch.layer_eye', {'name': ob.name, 'coll': is_c}))

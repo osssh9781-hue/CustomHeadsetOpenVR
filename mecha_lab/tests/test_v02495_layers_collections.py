@@ -48,6 +48,10 @@ def rows():
     return [(it.name, d, kind) for it, d, _g, _f, kind in lp.tree(C)]
 
 
+# 0.24.402 (user: "왜 레이어 이거 계속 그룹 편 채로 나와?") collections start folded: only their rows
+check('Collections start folded: only the top rows', rows() == [('Robot', 0, 'COLL'), ('Rock', 0, 'OBJ')], rows())
+side_panel.toggle_fold('LAYERS:coll:Robot', True)
+side_panel.toggle_fold('LAYERS:coll:Arms', True)
 check('Collections as rows (folders), their collections and parts under them, loose parts last; Mecha\'s own '
       'collection not shown', rows() == [('Robot', 0, 'COLL'), ('Arms', 1, 'COLL'), ('Arm_L', 2, 'OBJ'),
                                        ('Arm_R', 2, 'OBJ'), ('Torso', 1, 'OBJ'), ('Rock', 0, 'OBJ')], rows())
@@ -58,9 +62,9 @@ btns = [i.label for i in items if i.kind == 'pmin' and i.action[0] == 'op' and i
 check('... a collection row: a folder, a fold arrow, the eye, Mirror and Origin buttons',
       row.icon == 'folder' and fold.on and 'Hide' in btns and 'Mirror (a live copy)' in btns
       and 'Origin to its middle' in btns, btns)
-side_panel.toggle_fold('LAYERS:coll:Robot', False)
+side_panel.toggle_fold('LAYERS:coll:Robot', True)
 check('... folded: only its row', rows() == [('Robot', 0, 'COLL'), ('Rock', 0, 'OBJ')], rows())
-side_panel.toggle_fold('LAYERS:coll:Robot', False)
+side_panel.toggle_fold('LAYERS:coll:Robot', True)
 
 # the eye and the click
 bpy.ops.mch.layer_eye(name='Arms', coll=True)
@@ -188,6 +192,8 @@ for i in range(12):
     for j in range(40):
         c.objects.link(bpy.data.objects.new(f'M{i:02d}_{j:02d}', me))
 C.view_layer.update()
+for i in range(12):
+    side_panel.toggle_fold(f'LAYERS:coll:Many{i:02d}', True)   # (0.24.402: folders start folded)
 calls = [0]
 real_uc = bpy.types.Object.users_collection
 
