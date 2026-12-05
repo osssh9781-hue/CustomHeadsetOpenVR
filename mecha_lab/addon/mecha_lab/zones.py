@@ -1185,7 +1185,10 @@ def add_paint_zone(context, ob, pts, view_matrix, window_matrix, persp, rw, rh, 
         z.color = color or PALETTE[(n - 1) % len(PALETTE)]
     z['through'] = bool(through)                # (0.24.95 the back faces too - set before its nodes are made)
     relink(mat)
-    proj.hide_set(True)
+    try:
+        proj.hide_set(True)
+    except RuntimeError:                        # (0.24.401 the part's collection excluded - a collection instance's
+        pass                                    #  source: not in the view layer, nothing to hide)
     return z
 
 
@@ -1504,7 +1507,10 @@ def split_zone(context, ob, pts, view_matrix, window_matrix, persp, rw, rh, pres
         _fill_zone(z, ob, proj, img, view_matrix, window_matrix, persp)
     relink(mat)
     relink(zmat)
-    proj.hide_set(True)
+    try:
+        proj.hide_set(True)
+    except RuntimeError:                        # (0.24.401 a collection instance's source: not in the view layer)
+        pass
     ms.sync(zmat)
     ob.active_material_index = slot
     return zmat, len(inside)
@@ -1610,8 +1616,44 @@ def _part_for(context, loops, projector):
         return ob
     if covered:
         return covered[0]
+    hit = _instance_hit(context, loops, projector, allowed)
+    if hit is not None:
+        return hit
     raise cg.CutError('Lasso Zone: draw over a part with a Mech Shader or Creature Shader material (Mech / Creature '
                       'page: apply one first)')
+
+
+INSTANCE_VIEW = [None]      # (0.24.401 the copy the last zone was drawn on: its world matrix - see ``perform``)
+
+
+def _instance_hit(context, loops, projector, allowed=None):
+    """0.24.401 (user: "컬렉션에 그리고 안 떠") No part of its own under the lasso: a collection instance's copy of a
+    zoned part there - the part (its source mesh) returned, the copy's world matrix kept in INSTANCE_VIEW (the zone
+    drawn on the copy goes on the source, so every copy shows it).  None: no copy there."""
+    from . import cut_engine as ce
+    INSTANCE_VIEW[0] = None
+    try:
+        dg = context.evaluated_depsgraph_get()
+        samples = ce._loop_samples(loops)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return None
+    for p in samples:
+        try:
+            o, d = projector.ray(p)
+            ok, _loc, _n, _i, hob, M = context.scene.ray_cast(dg, o, d.normalized())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+        if not ok or hob is None:
+            continue
+        src = hob.original
+        if src.type != 'MESH' or not zoned(src.active_material) or (allowed is not None and src.name not in allowed):
+            continue
+        W = src.matrix_world
+        if all(abs(M[r][c] - W[r][c]) < 1e-5 for r in range(4) for c in range(4)):
+            continue                                # (the part itself, not a copy: left to the usual pick)
+        INSTANCE_VIEW[0] = M.copy()
+        return src
+    return None
 
 
 def kind(context):
@@ -1627,10 +1669,14 @@ def perform(context, loops, projector, kind_=None):
     if not loops:
         raise cg.CutError('Lasso Zone: the outline needs at least 3 points')
     kind_ = kind_ or kind(context)
+    INSTANCE_VIEW[0] = None
     ob = _part_for(context, loops, projector)
     if kind_ == 'SPLIT' and not ms.is_mech(ob.active_material):
         raise cg.CutError('Split Zone: Mech Shader parts only (a creature: Paint)')
     vm, wm, persp, rw, rh = view_of(projector)
+    copy_m = INSTANCE_VIEW[0]
+    if copy_m is not None:                      # (0.24.401 drawn on an instance's copy: the view as the part sees it)
+        vm = vm @ copy_m @ ob.matrix_world.inverted()
     through = bool(getattr(getattr(context.scene, 'mch_brush', None), 'through_mode', False))   # (top bar: Through)
     if context.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
@@ -1643,6 +1689,8 @@ def perform(context, loops, projector, kind_=None):
             msg = f'{z.name} on {ob.name}'
     except RuntimeError as ex:
         raise cg.CutError(f'Lasso Zone: {ex}') from ex
+    if copy_m is not None:                      # (the instance stays selected: its source may be hidden / excluded)
+        return msg + ' (a collection instance - every copy shows it)'
     vl = context.view_layer
     for o in list(context.selected_objects):
         if o != ob:
@@ -1851,10 +1899,13 @@ class MCH_OT_zone_remove(bpy.types.Operator):
     bl_label = 'Remove Zone'
     bl_options = {'REGISTER', 'UNDO'}
     index: IntProperty(default=0)
+    material: StringProperty(default='', options={'HIDDEN', 'SKIP_SAVE'})   # (0.24.401 a collection instance's part)
 
     def execute(self, context):
         ob = context.active_object
         mat = getattr(ob, 'active_material', None) if ob is not None else None
+        if self.material:
+            mat = bpy.data.materials.get(self.material)
         return {'FINISHED'} if zoned(mat) and remove_zone(mat, self.index) else {'CANCELLED'}
 
 

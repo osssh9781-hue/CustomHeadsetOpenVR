@@ -237,6 +237,29 @@ def layer_summary(st, used):
 
 # --- the page ------------------------------------------------------------------------------------------------------
 
+def _instance_zones(b, x, width, context, ob):
+    """0.24.401 (user: "컬렉션에 그리고 안 떠") a collection instance selected: the zones of the Mech parts it shows
+    (a zone drawn on it goes on its source part - every copy shows it).  False: none there."""
+    from . import mech_shader as ms
+    from . import zones as zn
+    from .bottom_bar import is_instance
+    if not is_instance(ob):
+        return False
+    mats = []
+    for o in ob.instance_collection.all_objects:
+        m = getattr(o, 'active_material', None) if o.type == 'MESH' else None
+        if m is not None and ms.is_mech(m) and m not in mats and zn.zones_of(m):
+            mats.append(m)
+    if not mats:
+        return False
+    b.note(('note', f'"{ob.name}" shows the collection "{ob.instance_collection.name}" - its parts\' zones (every '
+            'copy shows them)', False, None, None, None, True), x, width)
+    for m in mats:
+        b.note(('note', m.name, False, None, None, None, True), x, width)
+        zones_section(b, x, width, context, m)
+    return True
+
+
 def content(context, x, width, k):
     """(items, content height) - the Material page's rows, y measured down from 0 (as ``side_panel.content``)."""
     from . import mech_shader as ms
@@ -249,6 +272,8 @@ def content(context, x, width, k):
         elsewhere(b, x, width, f'"{ob.name}" is a decal - its settings are on the Decals page', 'DECALS')
         return b.out, -b.y
     mat = ms.active_mech(context)
+    if mat is None and _instance_zones(b, x, width, context, ob):
+        return b.out, -b.y
     if mat is None:
         other = cs.active_eye(context) or cs.active_creature(context)
         if other is not None:                        # (0.24.95 a Creature material: its own page; Apply = Mech)
@@ -470,7 +495,7 @@ def zones_section(b, x, width, context, mat):
                     row(b, sx, sw, [prop_cell(z, 'edge_scale')])
                 row(b, sx, sw, [prop_cell(z, 'invert', 'Invert - outside the lasso')])
                 row(b, sx, sw, [prop_cell(z, 'through', 'Through - the back faces too'),
-                                _cell('tbtn', 'Delete', ('op', 'mch.zone_remove', {'index': i}))])
+                                _cell('tbtn', 'Delete', ('op', 'mch.zone_remove', {'index': i, 'material': mat.name}))])
             return
         row(b, sx, sw, [_zone_button('Paint Zone', 'PAINT', context), _zone_button('Split Zone', 'SPLIT', context)])
         sub(b, 'Paint: its own paint, the mesh as it is.  Split: new edges, its own material', sx, sw)
@@ -480,7 +505,7 @@ def zones_section(b, x, width, context, mat):
                 for p in ('line_height', 'line_width'):
                     row(b, sx, sw, [prop_cell(z, p)])
                 zmat = mat if getattr(mat, 'mch_zone_parent', None) is not None else zn.split_partner(ob, mat, z)
-                cells = [_cell('tbtn', 'Remove Line', ('op', 'mch.zone_remove', {'index': i}))]
+                cells = [_cell('tbtn', 'Remove Line', ('op', 'mch.zone_remove', {'index': i, 'material': mat.name}))]
                 if zmat is not None:                # (0.24.95 user: "스플릿 페인트 반전은 못 해?")
                     cells.insert(0, _cell('tbtn', 'Invert (inside / outside)',
                                           ('op', 'mch.zone_split_invert', {'material': zmat.name}),
@@ -505,7 +530,7 @@ def zones_section(b, x, width, context, mat):
                     row(b, sx, sw, [prop_cell(z, p)])
             row(b, sx, sw, [prop_cell(z, 'invert', 'Invert - paint outside the lasso')])
             row(b, sx, sw, [prop_cell(z, 'through', 'Through - the back faces too'),
-                            _cell('tbtn', 'Delete', ('op', 'mch.zone_remove', {'index': i}))])
+                            _cell('tbtn', 'Delete', ('op', 'mch.zone_remove', {'index': i, 'material': mat.name}))])
         parent = getattr(mat, 'mch_zone_parent', None)
         if parent is not None:                      # (a Split Zone's own material)
             sub(b, f'A Split Zone of "{parent.name}"', sx, sw)
