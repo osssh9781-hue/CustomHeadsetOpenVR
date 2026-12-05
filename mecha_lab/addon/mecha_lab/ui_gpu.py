@@ -102,6 +102,31 @@ def circle_pts(cx, cy, r, n=24, a0=0.0, a1=360.0):
              cy + math.sin(math.radians(a0 + (a1 - a0) * i / n)) * r) for i in range(n + 1)]
 
 
+def color_wheel(cx, cy, r, value=1.0, n=64, rings=8):
+    """0.24.400 A hue / saturation disc (hue round it, red to the right; grey in the middle) at ``value``."""
+    import colorsys
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    pos, col = [], []
+
+    def vtx(i, j):
+        a = 2 * math.pi * i / n
+        s = j / rings
+        rgb = colorsys.hsv_to_rgb(i / n % 1.0, s, value)
+        return (cx + math.cos(a) * r * s, cy + math.sin(a) * r * s, 0.0), (rgb[0], rgb[1], rgb[2], 1.0)
+    for j in range(rings):
+        for i in range(n):
+            quad = [vtx(i, j), vtx(i + 1, j), vtx(i + 1, j + 1), vtx(i, j + 1)]
+            for t in (0, 1, 2, 0, 2, 3):
+                pos.append(quad[t][0])
+                col.append(quad[t][1])
+    sh = _shader('SMOOTH_COLOR')
+    batch = batch_for_shader(sh, 'TRIS', {'pos': pos, 'color': col})
+    gpu.state.blend_set('ALPHA')
+    sh.bind()
+    batch.draw(sh)
+
+
 def polyline(pts, color, width=2.0, closed=False):
     segs = list(zip(pts[:-1], pts[1:]))
     if closed and len(pts) > 2:

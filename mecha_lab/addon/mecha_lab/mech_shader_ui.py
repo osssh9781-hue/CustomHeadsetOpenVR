@@ -143,8 +143,16 @@ def row(b, x, w, cells):
 
 
 def inline_picker(b, x, w):
-    """0.24.275 Hue / Saturation / Value bars, Pick and Done - part of the panel: nothing to close by moving away."""
+    """0.24.275 Hue / Saturation / Value bars, Pick and Done - part of the panel: nothing to close by moving away.
+    0.24.400 (user: "원형 컬러피커도 같이 나오는 걸로 - 슬라이더도 냅두고") the colour wheel above them again."""
     wm = bpy.context.window_manager
+    from . import color_pick
+    k = b.k
+    size = min(w, 180 * k)
+    b.y -= size
+    b.out.append(b.Item('cwheel', x + (w - size) / 2, b.y, size, size, '', '', False, True, ('cwheel',),
+                        color_pick.INLINE[0], color_pick.INLINE[1]))
+    b.y -= sp.GAP * k
     b.place_row([number(wm, 'mch_pick_h', 'Hue')], x, w)
     b.place_row([number(wm, 'mch_pick_s', 'Saturation')], x, w)
     b.place_row([number(wm, 'mch_pick_v', 'Value')], x, w)

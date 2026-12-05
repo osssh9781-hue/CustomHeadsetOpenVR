@@ -84,6 +84,11 @@ def get_hsv():
     data, prop = target()
     if data is None:
         return 0.0, 0.0, 0.0
+    return hsv_of(data, prop)
+
+
+def hsv_of(data, prop):
+    """(hue, saturation, value) of the swatch as shown (display values)."""
     col = tuple(getattr(data, prop))[:3]
     h, s, v = colorsys.rgb_to_hsv(*[min(max(x, 0.0), 1.0) for x in _to_display(col, _is_linear(data, prop))])
     if s > 1e-4 and v > 1e-4:
@@ -103,6 +108,30 @@ def set_hsv(h=None, s=None, v=None):
     v = v0 if v is None else v
     _HUE[0] = h
     rgb = _to_linear(colorsys.hsv_to_rgb(h, s, v), _is_linear(data, prop))
+    cur = list(getattr(data, prop))
+    cur[:3] = rgb
+    setattr(data, prop, cur)
+
+
+def wheel_hs(cx, cy, r, mx, my):
+    """0.24.400 the wheel's (hue, saturation) at point (mx, my): hue round it (red to the right, counter-clockwise),
+    saturation out from the middle (1 on the rim and beyond)."""
+    import math
+    dx, dy = mx - cx, my - cy
+    return (math.atan2(dy, dx) / (2 * math.pi)) % 1.0, min(1.0, math.hypot(dx, dy) / max(r, 1e-6))
+
+
+def wheel_point(cx, cy, r, h, s):
+    import math
+    a = h * 2 * math.pi
+    return cx + math.cos(a) * s * r, cy + math.sin(a) * s * r
+
+
+def set_hs_of(data, prop, h, s):
+    """0.24.400 the wheel: hue and saturation set, the value kept (a black swatch made bright enough to see)."""
+    _h, _s, v = hsv_of(data, prop)
+    _HUE[0] = h
+    rgb = _to_linear(colorsys.hsv_to_rgb(h, s, v if v > 1e-4 else 1.0), _is_linear(data, prop))
     cur = list(getattr(data, prop))
     cur[:3] = rgb
     setattr(data, prop, cur)

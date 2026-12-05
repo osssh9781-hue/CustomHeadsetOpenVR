@@ -29,8 +29,10 @@ cp.inline_open(sw.ref, sw.prop)
 its = items()
 labels = [getattr(i, 'label', '') for i in its]
 k = labels.index('Colour')
-check(f'open: Hue / Saturation / Value, Pick and Done right under it ({labels[k + 1:k + 6]})',
-      labels[k + 1:k + 6] == ['Hue', 'Saturation', 'Value', 'Pick (eyedropper)', 'Done'])
+# (0.24.400: the colour wheel first, then the bars)
+check(f'open: the wheel, Hue / Saturation / Value, Pick and Done right under it ({labels[k + 1:k + 7]})',
+      labels[k + 1:k + 7] == ['', 'Hue', 'Saturation', 'Value', 'Pick (eyedropper)', 'Done']
+      and its[k + 1].kind == 'cwheel')
 st = S.mch_bg if hasattr(S, 'mch_bg') else live_ref.resolve(sw.ref)
 data = live_ref.resolve(sw.ref)
 wm = C.window_manager

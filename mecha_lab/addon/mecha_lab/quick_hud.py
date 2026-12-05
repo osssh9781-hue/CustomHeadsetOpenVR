@@ -367,6 +367,15 @@ class MCH_OT_quick_hud_press(bpy.types.Operator):
         except (AttributeError, KeyError, TypeError, ReferenceError, ImportError):
             inside, item = False, None
         if inside:
+            if item is not None and item.kind == 'cwheel':    # 0.24.400 the colour wheel: press / drag = the colour
+                self.kind, self.index, self.ui_item = 'wheel', None, item
+                try:
+                    self.init = tuple(getattr(item.data, item.prop))
+                except (AttributeError, TypeError, ReferenceError):
+                    return {'FINISHED'}
+                self._wheel(context, event)
+                context.window_manager.modal_handler_add(self)
+                return {'RUNNING_MODAL'}
             if item is not None and item.kind == 'mini':      # 0.24.59 a number bar: drag it / click = type
                 from . import ui_values
                 self.kind, self.index, self.ui_item = 'ui', None, item
@@ -455,6 +464,35 @@ class MCH_OT_quick_hud_press(bpy.types.Operator):
             return {'FINISHED'}
         return {'RUNNING_MODAL'}
 
+    def _wheel(self, context, event):
+        from . import color_pick
+        it = self.ui_item
+        h, s_ = color_pick.wheel_hs(it.x + it.w / 2, it.y + it.h / 2, min(it.w, it.h) / 2, event.mouse_region_x,
+                                    event.mouse_region_y)
+        color_pick.set_hs_of(it.data, it.prop, h, s_)
+
+    def _modal_wheel(self, context, event):
+        """0.24.400 The side panel's colour wheel: drag = hue / saturation, Esc / RMB = back."""
+        from . import side_panel
+        it = self.ui_item
+        try:
+            if event.type == 'MOUSEMOVE':
+                self._wheel(context, event)
+                return {'RUNNING_MODAL'}
+            if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
+                setattr(it.data, it.prop, self.init)
+                side_panel.dirty()
+                return {'CANCELLED'}
+            if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+                from . import undo_keep
+                if not undo_keep.is_setting(it.data):
+                    undo_keep.push('Mecha ' + (it.prop or 'colour'))
+                side_panel.dirty()
+                return {'FINISHED'}
+        except (ReferenceError, AttributeError, KeyError, TypeError):
+            return {'CANCELLED'}
+        return {'RUNNING_MODAL'}
+
     def _item(self, context):
         its = items(context)
         return its[self.index] if self.index is not None and self.index < len(its) else (None, None)
@@ -466,6 +504,8 @@ class MCH_OT_quick_hud_press(bpy.types.Operator):
             return self._modal_ui(context, event)
         if self.kind == 'scroll':
             return self._modal_scroll(context, event)
+        if self.kind == 'wheel':
+            return self._modal_wheel(context, event)
         dx, dy = event.mouse_region_x - self.x0, event.mouse_region_y - self.y0
         if event.type == 'MOUSEMOVE':
             if abs(dx) > 3 or abs(dy) > 3:

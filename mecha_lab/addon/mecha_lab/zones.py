@@ -658,6 +658,22 @@ def _merged(live, baked):
     return out
 
 
+def part_map(z):
+    """0.24.400 (user: "왜 페인트존이 인스턴트 콜렉션 메쉬에는 반영이 안돼?") The part's own space -> the projector's for
+    zone ``z`` (None: no part).  The zone read through it from the part's own coordinates - a collection instance's
+    copies of the part (placed elsewhere) painted as the part, not only where the projector stands in the world."""
+    proj = z.projector
+    ob = proj.parent if proj is not None else None
+    if ob is None or ob.type != 'MESH':
+        return None
+    return proj.matrix_world.inverted_safe() @ ob.matrix_world
+
+
+def _map_key(z):
+    M = part_map(z)
+    return '' if M is None else ','.join(f'{v:.5f}' for r in M[:3] for v in r)
+
+
 def mirror_maps(z):
     """[(S, Tq)] for each mirror copy of zone ``z``: S the reflection (the part's space), Tq the part's space -> the
     projector's.  The part = the projector's parent.  The live Mirror's copies and those kept from an applied one."""
@@ -725,7 +741,7 @@ def sym_key(mat):
         proj = z.projector
         ob = proj.parent if proj is not None else None
         live = _mirror_axes(ob)[1] if ob is not None and ob.type == 'MESH' else ''
-        keys.append(live + '#' + z.get(BAKED, ''))
+        keys.append(live + '#' + z.get(BAKED, '') + '#' + _map_key(z))
     return '|'.join(keys)
 
 
@@ -771,7 +787,9 @@ def update_mirrors(mat):
     for i, z in enumerate(live):
         tag = f'{PREFIX}{i}:'
         maps = mirror_maps(z)
-        if nodes.get(f'{tag}v{len(maps)}:mask') is None and maps or nodes.get(f'{tag}v{len(maps) + 1}:mask'):
+        M = part_map(z)
+        if nodes.get(f'{tag}v{len(maps)}:mask') is None and maps or nodes.get(f'{tag}v{len(maps) + 1}:mask') \
+                or M is not None and not _set_affine(nodes, M, tag + 'q'):    # (0.24.400 an older tree: made anew)
             relink(mat)                             # (more / fewer copies: made anew)
             _note_seen(mat)
             return True
@@ -853,6 +871,9 @@ def relink(mat):
         for k, (S, Tq) in enumerate([(None, None)] + mirror_maps(z)):
             if S is None:
                 vt, q, pos, eye, look = tag, tc.outputs['Object'], tco.outputs['Object'], tuple(z.eye), tuple(z.look)
+                M = part_map(z)
+                if M is not None:                       # (0.24.400 from the part's own space: instances painted too)
+                    q = _affine(b, tco.outputs['Object'], M, tag + 'q')
             else:
                 vt = f'{tag}v{k}:'
                 pos = _affine(b, tco.outputs['Object'], S, vt + 's')     # (the point this one mirrors ...)
@@ -1921,6 +1942,8 @@ def _sharpen_on_load(*_a):
         for m in bpy.data.materials:
             if len(getattr(m, 'mch_zones', ())):
                 sharpen_masks(m)
+                if m.get(SYM_KEY, '') != sym_key(m):    # (0.24.400 a file from before: zones read in the part's space)
+                    update_mirrors(m)
     except (ReferenceError, AttributeError, RuntimeError):
         pass
 

@@ -666,7 +666,7 @@ BIG_HEAD = {'1': (0.60, 0.29, 0.29), '2': (0.66, 0.45, 0.18), '3': (0.56, 0.52, 
             '5': (0.18, 0.44, 0.66), '6': (0.54, 0.31, 0.63), '7': (0.64, 0.34, 0.50), '8': (0.47, 0.36, 0.26),
             '9': (0.36, 0.36, 0.38)}
 NEW_KINDS = {'sbtn', 'arow', 'ibtn', 'mini', 'drop', 'switch', 'tbtn', 'pnote', 'sbg', 'shead', 'phead', 'pbtn', 'pmin',
-             'sbar', 'vrule', 'glabel', 'lrow', 'lfold', 'swatch', 'ptab', 'mtile', 'htile', 'btile'}
+             'sbar', 'vrule', 'glabel', 'lrow', 'lfold', 'swatch', 'ptab', 'mtile', 'htile', 'btile', 'cwheel'}
 BTN_BG = (0.17, 0.175, 0.19, 1.0)
 BTN_HOT = (0.24, 0.245, 0.27, 1.0)
 FILL = (0.22, 0.38, 0.72, 1.0)        # the Quick HUD's bar blue
@@ -709,6 +709,20 @@ def _draw_new(it, hot, S, white, dim):
         ic = min(w, h) * 0.7
         _icon(it.icon, x + (w - ic) / 2, y + (h - ic) / 2, ic, white, dim)
         return (it, 'BELOW') if hot else None
+    if k == 'cwheel':                     # 0.24.400 the colour wheel of the side panel's picker (drag = hue / saturation)
+        from . import color_pick
+        try:
+            d = it.data
+            hh, ss, vv = color_pick.hsv_of(d, it.prop) if d is not None else (0.0, 0.0, 1.0)
+        except (AttributeError, KeyError, TypeError, ReferenceError):
+            return None
+        cx, cy, r = x + w / 2, y + h / 2, min(w, h) / 2 - 3 * S
+        G.polyline(G.circle_pts(cx, cy, r + 1.5 * S, 64), (0.08, 0.08, 0.09, 1.0), 3 * S, closed=True)
+        G.color_wheel(cx, cy, r, max(vv, 0.0))
+        px, py = color_pick.wheel_point(cx, cy, r, hh, ss)
+        G.polyline(G.circle_pts(px, py, 6 * S, 20), (0.0, 0.0, 0.0, 1.0), 3.5 * S, closed=True)
+        G.polyline(G.circle_pts(px, py, 6 * S, 20), (1.0, 1.0, 1.0, 1.0), 1.5 * S, closed=True)
+        return None
     if k == 'mini':                       # a number as a Quick HUD bar
         try:
             name, _s, val = ui_values.text(it.data, it.prop, it.label).partition('  ')
