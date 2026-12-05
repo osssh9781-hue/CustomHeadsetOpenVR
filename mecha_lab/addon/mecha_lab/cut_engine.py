@@ -2374,8 +2374,14 @@ class StrokeLogic:
             if not ok:
                 raise cg.CutError(why)
             return 'Press Cut: the drawn outline is the stamp - press on a part (Save Shape keeps it)'
-        if self.mode == 'HIDE' and self.inverted() and not sketching:
+        hide_sketch = None
+        if self.mode == 'HIDE' and sketching:
+            hide_sketch = lasso_sketch.data(context.scene)
+            hide_sketch = hide_sketch if hide_sketch is not None and hide_sketch.get('mode') == 'HIDE' else None
+        if self.mode == 'HIDE' and self.inverted() and (not sketching or hide_sketch is None):
             # 0.24.396 (user: "박스 하이드 할 때 바깥에 알트 누르고 그으면 베이스 메쉬처럼") Alt + draw on empty space
+            # 0.24.399 (user: "박스 하이드에서 알트 누르고 베이스 메쉬가 안 돼") with Sketch on too: a Box Hide sketch
+            # not started yet -> the part is made at once (Alt with a sketch going still takes away from it)
             from . import box_hide
             hloops = self._current_loops(self.ctrl_held, self.shift_held)
             if box_hide.outside(context, self.projector, hloops):

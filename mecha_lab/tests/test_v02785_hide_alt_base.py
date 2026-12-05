@@ -91,4 +91,21 @@ n_obs = len(bpy.data.objects)
 msg = stroke(hole)
 check('... Alt there (Auto Target) shows it again, no new part', 'Restored' in msg and len(bpy.data.objects) == n_obs,
       msg)
+# 0.24.399 (user: "박스 하이드에서 알트 누르고 베이스 메쉬가 안 돼") Sketch on: Alt on empty space still makes the part
+from mecha_lab import lasso_sketch
+S.mch_brush.sketch_first = True
+lasso_sketch.clear(S)
+n_obs = len(bpy.data.objects)
+msg = stroke([sq(5.0, -0.5, 6.0, 0.5)])
+check('Sketch on, no Box Hide sketch yet: Alt on empty space makes the part at once',
+      'Alt on empty space' in msg and len(bpy.data.objects) == n_obs + 1 and lasso_sketch.data(S) is None, msg)
+lasso_sketch.add(C, 'HIDE', [sq(-0.8, -0.8, 0.8, 0.8)], TOP)
+n_items = len(lasso_sketch.data(S)['items'])
+n_obs = len(bpy.data.objects)
+msg = stroke([sq(5.0, 2.0, 6.0, 3.0)])
+sk = lasso_sketch.data(S)
+check('... with a Box Hide sketch going: Alt still takes away from the sketch (no new part)',
+      len(bpy.data.objects) == n_obs and sk is not None and len(sk['items']) == n_items + 1, (msg, sk and len(sk['items'])))
+lasso_sketch.clear(S)
+S.mch_brush.sketch_first = False
 summary()
